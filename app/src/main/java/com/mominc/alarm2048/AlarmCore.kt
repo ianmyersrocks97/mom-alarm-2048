@@ -384,12 +384,12 @@ object Core {
     return s.copy(board = Board("b$k-${o.due}", null, 0, 0))
   }
 
-  /** Board moves on the alarm are the user's own engagement: they acknowledge it (sound off) and restart the quiet window. */
+  /** A real move on the alarm board is the user's own engagement: it acknowledges (sound off) and restarts the quiet window. Creating a fresh board (moves 0) is not. */
   fun persist(s: State, occId: String?, boardId: String?, snap: String, score: Long, moves: Int, now: Long = 0): State {
     if (occId == null) return s.copy(free = Free(snap, score, moves))
     val o = s.occ
     if (o == null || !s.active || o.id != occId || s.board?.id != boardId) return s
-    val engaged = if (now > 0 && s.ses.state != AlertState.SILENCED) s.ses.copy(state = AlertState.ACKNOWLEDGED, ackAt = now, soundOn = false) else s.ses
+    val engaged = if (now > 0 && moves > 0 && s.ses.state != AlertState.SILENCED) s.ses.copy(state = AlertState.ACKNOWLEDGED, ackAt = now, soundOn = false) else s.ses
     return s.copy(board = Board(boardId!!, snap, score, moves), ses = engaged)
   }
 }

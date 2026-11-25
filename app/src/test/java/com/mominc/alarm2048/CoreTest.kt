@@ -150,6 +150,14 @@ class CoreTest {
     assertNotNull(repeatAt(d, Cfg.offsetMs(1))) // and the campaign carries on
   }
 
+  @Test fun aFreshBoardIsNotEngagementButARealMoveIs() {
+    val s = repeatAt(fire(armed()), 0)!!.state
+    val fresh = Core.persist(s, s.occ!!.id, s.board!!.id, "NEW", 0, 0, 5_000)
+    assertEquals(AlertState.ALERTING, fresh.ses.state); assertTrue(fresh.ses.soundOn) // a full-screen launch must keep ringing
+    val moved = Core.persist(s, s.occ!!.id, s.board!!.id, "M", 4, 1, 5_000)
+    assertEquals(AlertState.ACKNOWLEDGED, moved.ses.state); assertFalse(moved.ses.soundOn)
+  }
+
   @Test fun tappingOrOpeningAcknowledgesButNeverCompletes() {
     var s = repeatAt(fire(armed()), 0)!!.state
     s = Core.ack(s, s.occ!!.id, 10_000)

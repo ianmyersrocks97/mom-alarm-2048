@@ -75,7 +75,9 @@ class MainActivity : Activity(), Host {
   private fun back() = web.evaluateJavascript("window.momBack?momBack():false") { if (it != "true") finish() }
 
   /** Tapping a notice means the person is looking at the challenge: acknowledged (sound stops), never completed. */
-  private fun openedFromNotice(i: Intent) { i.getStringExtra(Engine.EXTRA_OCC)?.let { Engine.ack(this, it) } }
+  private fun openedFromNotice(i: Intent) { // a full-screen launch is the system showing the alarm, not a touch: no ack, the web acks on the first tap
+    if (!i.getBooleanExtra(Engine.EXTRA_FULL, false)) i.getStringExtra(Engine.EXTRA_OCC)?.let { Engine.ack(this, it) }
+  }
 
   override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); openedFromNotice(i); refresh() }
   override fun onResume() { super.onResume(); Engine.arm(this); refresh() } // returning from a permission screen re-arms

@@ -105,7 +105,8 @@ class RingService : Service() {
       .addAction(Notification.Action.Builder(null, "Stop alarm", Engine.stopIntent(this, occId)).build())
     // Optional, separately opted-in. Only when the platform says the app may use it (API 34+: canUseFullScreenIntent).
     if (full && Engine.canFullScreen(this)) b.setFullScreenIntent(Engine.openIntent(this, occId, Engine.RING_ID + 1, full = true), true)
-    startForeground(Engine.RING_ID, b.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
+    // The type constant exists from API 34; before that the manifest-declared type applies on its own.
+    if (Build.VERSION.SDK_INT >= 34) startForeground(Engine.RING_ID, b.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED) else startForeground(Engine.RING_ID, b.build())
   }
 
   private fun vibrator(): Vibrator =

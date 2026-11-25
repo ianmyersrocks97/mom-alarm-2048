@@ -138,7 +138,7 @@ async function enter(kind) {
   $('mode').textContent = kind === 'alarm' ? 'ALARM' : 'FREE PLAY';
   $('msg').textContent = kind === 'alarm' ? (puzzleDone ? `Puzzle done. Tap Task done${src.task ? `: ${src.task}` : ''}.` : (src.task ? `${src.task}. Merge a 2048 tile, then check it off.` : 'Merge a 2048 tile to silence it.')) : 'Free play. Never touches the alarm.';
   show('play'); draw(); paintActs();
-  if (kind === 'alarm') call('ack', {occId: sess.occId, boardId: sess.boardId, token: sess.token}); // you opened it: sound stops, follow-ups wait; NOT a completion
+  acked = false; // the first touch below acknowledges (sound stops, follow-ups wait); it is never a completion
 }
 
 function draw() {
@@ -200,6 +200,10 @@ $('playback').onclick = goMenu; // leaving never completes anything
 $('perm').onclick = () => call('permissions');
 $('fsallow').onclick = () => call('fullScreen');
 $('fullScreen').onchange = () => paintTime();
+let acked = true;
+$('screen').addEventListener('pointerdown', () => { // a touch on the alarm screen = you are looking at it. A full-screen launch alone is not.
+  if (mode === 'alarm' && !acked && sess) { acked = true; call('ack', {occId: sess.occId, boardId: sess.boardId, token: sess.token}); }
+}, true);
 let stopArmed = 0;
 $('stop').onclick = async () => { // Stop ends this campaign as incomplete; two taps so a stray touch cannot do it
   if (!stopArmed) { $('stop').textContent = 'Tap again to stop'; stopArmed = setTimeout(() => { stopArmed = 0; $('stop').textContent = 'Stop alarm'; }, 4000); return; }
