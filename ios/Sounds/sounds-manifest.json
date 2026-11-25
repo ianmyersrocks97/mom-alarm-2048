@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "sounds": [
+    {
+      "id": "air_horn",
+      "title": "Air Horn",
+      "blurb": "Short, repeated horn blasts",
+      "file": "adhd_air_horn.wav",
+      "version": 1,
+      "sha256": "4095886befcb2fd2daf850bb57d3c4d8fdf37c49d6fc31be61ee2dcc188bc16e",
+      "durationMs": 5600
+    },
+    {
+      "id": "train_horn",
+      "title": "Train Horn",
+      "blurb": "Sustained dissonant horn chord with breaks",
+      "file": "adhd_train_horn.wav",
+      "version": 1,
+      "sha256": "249b93e808d20146a79e380978d2dc8d6090a6c4e0d5207161a9fb229c90e43c",
+      "durationMs": 7400
+    },
+    {
+      "id": "industrial_buzzer",
+      "title": "Industrial Buzzer",
+      "blurb": "Harsh rhythmic buzzer",
+      "file": "adhd_industrial_buzzer.wav",
+      "version": 1,
+      "sha256": "029a7ae14ee5b8cd8dff9691cc07fee15cee6e26dbe13c209c98ff88161b3cf1",
+      "durationMs": 6000
+    },
+    {
+      "id": "crash_alarm",
+      "title": "Crash Alarm",
+      "blurb": "Metallic crash followed by a repeating harsh pulse",
+      "file": "adhd_crash_alarm.wav",
+      "version": 1,
+      "sha256": "3642d5f5f6d5d8d59ed601d6f26c3f5c99aaef84c5200723569ee0cbd51ef8ee",
+      "durationMs": 6400
+    }
+  ]
+}

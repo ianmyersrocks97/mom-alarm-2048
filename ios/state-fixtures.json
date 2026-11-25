@@ -1,0 +1,61 @@
+{
+  "doc": "Language-neutral transition rules for the ADHD alarm (plan B3/B7). Same rules as the Android Core: Dismissal never completes; System Stop => SILENCED, task stays incomplete, follow-ups cancelled, recurrence stays; only a genuine board solve (tier >= 12, i.e. the 2048 tile) completes. Runners: ios/ADHDCore/Tests (Swift, Mac only) and ios/check-fixtures.py (reference model, runs anywhere). Android may mirror it.",
+  "constants": { "winTier": 12, "followUpOffsetsSec": [30, 90, 180, 300], "engageSec": 60 },
+  "setup": "Schedule is armed and confirmed. Occurrence o1 became due at t=0 and fired with its 4 pre-planned follow-ups and board b1. Step times are seconds after t=0.",
+  "ops": ["fire", "dismiss", "openChallenge{atSec}", "systemStop", "solve{tier, board?, occ?}", "lose"],
+  "expect keys": "occ, alert, followUps (count left in session), followUpDueSec (list), cancelled (follow-up ids cancelled BY THIS STEP), scheduled (follow-ups newly scheduled BY THIS STEP), result (solve only), board, scheduleArmed",
+  "cases": [
+    { "name": "fire starts ACTIVE/ALERTING with the planned follow-ups",
+      "steps": [ { "op": "fire", "expect": { "occ": "active", "alert": "alerting", "followUps": 4, "followUpDueSec": [30, 90, 180, 300], "cancelled": 0, "board": "b1", "scheduleArmed": true } } ] },
+
+    { "name": "dismissal / tap / close never completes and never cancels",
+      "steps": [ { "op": "fire" },
+                 { "op": "dismiss", "expect": { "occ": "active", "alert": "alerting", "followUps": 4, "cancelled": 0 } } ] },
+
+    { "name": "System Stop records SILENCED, task stays incomplete, follow-ups cancelled, recurrence stays",
+      "steps": [ { "op": "fire" },
+                 { "op": "systemStop", "expect": { "occ": "active", "alert": "silenced", "followUps": 0, "cancelled": 4, "scheduleArmed": true } } ] },
+
+    { "name": "a stopped occurrence can still be solved, and Open challenge never revives the campaign",
+      "steps": [ { "op": "fire" }, { "op": "systemStop" },
+                 { "op": "openChallenge", "atSec": 20, "expect": { "occ": "active", "alert": "silenced", "followUps": 0, "cancelled": 0, "scheduled": 0 } },
+                 { "op": "solve", "tier": 12, "expect": { "result": "ok", "occ": "completed", "alert": "silenced", "followUps": 0, "cancelled": 0 } } ] },
+
+    { "name": "Open challenge acknowledges and slides follow-ups so none fires within 60 s",
+      "steps": [ { "op": "fire" },
+                 { "op": "openChallenge", "atSec": 10, "expect": { "occ": "active", "alert": "acknowledged", "followUps": 4, "followUpDueSec": [70, 130, 220, 340], "cancelled": 4, "scheduled": 4 } } ] },
+
+    { "name": "Open challenge after some follow-ups already fired keeps only the remaining ones",
+      "steps": [ { "op": "fire" },
+                 { "op": "openChallenge", "atSec": 100, "expect": { "alert": "acknowledged", "followUps": 2, "followUpDueSec": [180, 300], "cancelled": 0, "scheduled": 0 } } ] },
+
+    { "name": "genuine solve (tier 12) completes and cancels the remaining follow-ups",
+      "steps": [ { "op": "fire" },
+                 { "op": "solve", "tier": 12, "expect": { "result": "ok", "occ": "completed", "followUps": 0, "cancelled": 4, "scheduleArmed": true } } ] },
+
+    { "name": "tier above 12 also counts; a second solve is ALREADY, not a new completion",
+      "steps": [ { "op": "fire" },
+                 { "op": "solve", "tier": 13, "expect": { "result": "ok", "occ": "completed" } },
+                 { "op": "solve", "tier": 12, "expect": { "result": "already", "occ": "completed", "cancelled": 0 } } ] },
+
+    { "name": "a tier below 12 never completes",
+      "steps": [ { "op": "fire" },
+                 { "op": "solve", "tier": 11, "expect": { "result": "rejected", "occ": "active", "followUps": 4, "cancelled": 0 } } ] },
+
+    { "name": "wrong board or wrong occurrence is rejected",
+      "steps": [ { "op": "fire" },
+                 { "op": "solve", "tier": 12, "board": "b9", "expect": { "result": "rejected", "occ": "active" } },
+                 { "op": "solve", "tier": 12, "occ": "occ-other", "expect": { "result": "rejected", "occ": "active" } } ] },
+
+    { "name": "losing starts a fresh board for the same occurrence; alert state untouched",
+      "steps": [ { "op": "fire" },
+                 { "op": "lose", "expect": { "occ": "active", "alert": "alerting", "followUps": 4, "board": "b2", "cancelled": 0 } },
+                 { "op": "solve", "tier": 12, "board": "b1", "expect": { "result": "rejected", "occ": "active" } },
+                 { "op": "solve", "tier": 12, "board": "b2", "expect": { "result": "ok", "occ": "completed" } } ] },
+
+    { "name": "stale callbacks after completion change nothing",
+      "steps": [ { "op": "fire" }, { "op": "solve", "tier": 12 },
+                 { "op": "systemStop", "expect": { "occ": "completed", "cancelled": 0 } },
+                 { "op": "openChallenge", "atSec": 5, "expect": { "occ": "completed", "cancelled": 0, "scheduled": 0 } } ] }
+  ]
+}
