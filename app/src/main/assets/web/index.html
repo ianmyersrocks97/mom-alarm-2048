@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
-<title>MOM 2048 Alarm</title>
+<title>ADHD</title>
 <meta name="theme-color" content="#1c0a3d">
 <link rel="stylesheet" href="style.css">
 <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/"}}</script>
@@ -13,7 +13,8 @@
   <div id="stage"><canvas aria-hidden="true"></canvas></div>
   <div id="screen" aria-live="polite">
     <section id="menu">
-      <h1>MOM 2048 ALARM</h1>
+      <h1>ADHD</h1>
+      <p class="dim">Alarm for the Distracted, Hungry &amp; Disorganized</p>
       <p id="status" role="status"></p>
       <button id="alarmgo" type="button" hidden>ALARM! Solve 2048</button>
       <button id="start" type="button">Start</button>
@@ -22,14 +23,23 @@
     <section id="time" hidden>
       <h2>Set alarm</h2>
       <label>Wake time <input id="when" type="time" value="07:00"></label>
-      <p class="dim">Repeats daily at this device-local time, until you merge a real 2048 tile. Wake up to serve the capitalist empire.</p>
+      <label>Task (optional) <input id="task" type="text" maxlength="60" placeholder="e.g. Eat breakfast" autocomplete="off"></label>
+      <fieldset id="sounds"><legend>Sound (pick one, tap &#9654; to hear it)</legend></fieldset>
+      <label><input id="followUps" type="checkbox"> Repeated follow-ups</label>
+      <label class="sub">Intensity <select id="intensity"><option value="1">1 Through the 90 s stage</option><option value="2">2 Through the 300 s plateau</option><option value="3" selected>3 Keeps going (~30 s)</option></select></label>
+      <label><input id="tandem" type="checkbox"> Companion notice 3 s after each</label>
+      <label><input id="vibrate" type="checkbox"> Vibration</label>
+      <label><input id="fullScreen" type="checkbox"> Full-screen alarm <button id="fsallow" class="alt tiny" type="button" hidden>Allow</button></label>
+      <p class="dim">Repeats daily at this device-local time. Only a real 2048 merge solves the puzzle; with a task you also tap Task done. Every change asks you to Arm this alarm.</p>
+      <p id="perms" class="dim" role="status"></p>
       <p id="armstate" role="status"></p>
-      <div class="row"><button id="save" type="button">Save</button><button id="perm" class="alt" type="button" hidden>Allow</button><button id="timeback" class="alt" type="button">Back</button></div>
+      <div class="row"><button id="save" type="button" disabled>Review &amp; arm</button><button id="perm" class="alt" type="button" hidden>Allow</button><button id="timeback" class="alt" type="button">Back</button></div>
     </section>
     <section id="play" hidden>
       <header><strong id="mode"></strong><span id="score"></span><button id="playback" class="alt" type="button">Menu</button></header>
       <div id="board" role="application" aria-label="2048 board. Swipe or use arrow keys."></div>
       <p id="msg" role="status"></p>
+      <div id="acts" class="row" hidden><button id="taskdone" type="button" hidden>Task done</button><button id="stop" class="alt" type="button">Stop alarm</button></div>
     </section>
   </div>
   <div id="glass" aria-hidden="true"></div>

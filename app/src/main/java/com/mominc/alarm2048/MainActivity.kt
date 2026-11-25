@@ -3,6 +3,7 @@ package com.mominc.alarm2048
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -19,17 +20,27 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import org.json.JSONArray
 import org.json.JSONObject
+import java.time.ZoneId
 
 private const val ORIGIN = "https://appassets.androidplatform.net"
 
+/** What the bridge needs from the Activity: system screens and the native "Arm this alarm" confirmation. */
+interface Host {
+  fun askPermissions()
+  fun askFullScreen()
+  fun confirm(title: String, message: String, yes: String, no: String, answer: (Boolean) -> Unit)
+}
+
 /** Hosts the bundled mini-computer + 2048 board. Leaving the Activity never completes an alarm occurrence. */
-class MainActivity : Activity() {
+class MainActivity : Activity(), Host {
   private lateinit var web: WebView
 
   @SuppressLint("SetJavaScriptEnabled")
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
+    if (intent.getBooleanExtra(Engine.EXTRA_FULL, false)) { setShowWhenLocked(true); setTurnScreenOn(true) } // only for the opted-in full-screen alarm
     val loader = WebViewAssetLoader.Builder().setDomain("appassets.androidplatform.net")
       .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this)).build()
     if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true) // debug builds only
@@ -50,11 +61,12 @@ class MainActivity : Activity() {
     // Origin-restricted listener: only our own bundled origin can reach the native bridge, main frame only.
     check(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) { "WebView too old" }
     WebViewCompat.addWebMessageListener(web, "MomAlarmNative", setOf(ORIGIN)) { _, msg: WebMessageCompat, origin: Uri, isMain: Boolean, reply: JavaScriptReplyProxy ->
-      if (isMain && origin.toString() == ORIGIN) msg.data?.let { reply.postMessage(Bridge.handle(this, it, ::requestPermissions)) }
+      if (isMain && origin.toString() == ORIGIN) msg.data?.let { Bridge.handle(this, it, this) { out -> reply.postMessage(out) } }
     }
     setContentView(web)
     web.loadUrl("$ORIGIN/assets/web/index.html")
     if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, OnBackInvokedCallback { back() })
+    openedFromNotice(intent)
   }
 
   @Deprecated("pre-33 back")
@@ -62,13 +74,19 @@ class MainActivity : Activity() {
 
   private fun back() = web.evaluateJavascript("window.momBack?momBack():false") { if (it != "true") finish() }
 
-  override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); refresh() }
+  /** Tapping a notice means the person is looking at the challenge: acknowledged (sound stops), never completed. */
+  private fun openedFromNotice(i: Intent) { // a full-screen launch is the system showing the alarm, not a touch: no ack, the web acks on the first tap
+    if (!i.getBooleanExtra(Engine.EXTRA_FULL, false)) i.getStringExtra(Engine.EXTRA_OCC)?.let { Engine.ack(this, it) }
+  }
+
+  override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); openedFromNotice(i); refresh() }
   override fun onResume() { super.onResume(); Engine.arm(this); refresh() } // returning from a permission screen re-arms
+  override fun onPause() { Sounds.stopPreview(); super.onPause() }
   private fun refresh() { if (::web.isInitialized) web.evaluateJavascript("window.momRefresh&&momRefresh()", null) }
-  override fun onDestroy() { web.destroy(); super.onDestroy() }
+  override fun onDestroy() { Sounds.stopPreview(); web.destroy(); super.onDestroy() }
 
   /** Notification permission (runtime, 33+) then exact-alarm special access (31-32; auto-granted via USE_EXACT_ALARM on 33+). */
-  private fun requestPermissions() {
+  override fun askPermissions() {
     if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
       requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
     } else if (!Engine.canNotify(this)) {
@@ -78,54 +96,103 @@ class MainActivity : Activity() {
     }
   }
 
+  /** Android 14+: full-screen alarms are a special access the person grants in Settings. */
+  override fun askFullScreen() {
+    if (Build.VERSION.SDK_INT >= 34) startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName")))
+  }
+
+  override fun confirm(title: String, message: String, yes: String, no: String, answer: (Boolean) -> Unit) {
+    var done = false
+    fun once(v: Boolean) { if (!done) { done = true; answer(v) } }
+    AlertDialog.Builder(this).setTitle(title).setMessage(message).setCancelable(false)
+      .setPositiveButton(yes) { _, _ -> once(true) }.setNegativeButton(no) { _, _ -> once(false) }.show()
+  }
+
   override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) {
     super.onRequestPermissionsResult(code, p, r)
     Engine.arm(this)
-    if (!Engine.canExact(this)) requestPermissions() // chain into exact-alarm access
+    if (!Engine.canExact(this)) askPermissions() // chain into exact-alarm access
     refresh()
   }
 }
 
-/** Small versioned bridge: context / persist / solved / lost / setAlarm / permissions. Everything is validated against native state. */
+/** Small versioned bridge. Everything is validated against native state; nothing here can complete an occurrence except a validated solve / task-done. */
 object Bridge {
-  fun handle(c: android.content.Context, raw: String, askPermissions: () -> Unit): String {
+  fun handle(c: android.content.Context, raw: String, host: Host, reply: (String) -> Unit) {
     val id = try { JSONObject(raw).opt("id") } catch (e: Exception) { null }
-    return try {
+    try {
       val m = JSONObject(raw)
-      if (m.optInt("v") != 1) return err(id, "version")
+      if (m.optInt("v") != 1) return reply(err(id, "version"))
       val occ = if (m.isNull("occId")) null else m.optString("occId")
       val board = if (m.isNull("boardId")) null else m.optString("boardId")
       val token = m.optString("token", null)
-      when (m.optString("type")) {
+      val alarmOk = occ != null && Engine.tokens.valid(token, occ, board)
+      reply(when (m.optString("type")) {
         "context" -> ok(id, context(c))
         "persist" -> if (!Engine.tokens.valid(token, occ, board)) err(id, "stale") else {
-          Engine.mutate(c, { s -> Core.persist(s, occ, board, m.getString("snapshot"), m.optLong("score"), m.optInt("moves")) to Unit })
+          Engine.persist(c, occ, board, m.getString("snapshot"), m.optLong("score"), m.optInt("moves"))
           ok(id, null)
         }
-        "solved" -> if (occ == null || board == null || !Engine.tokens.valid(token, occ, board)) err(id, "stale")
+        "ack" -> if (!alarmOk) err(id, "stale") else { Engine.ack(c, occ!!); ok(id, null) } // no context: re-issuing tokens here would stale the live session
+        "solved" -> if (!alarmOk || board == null) err(id, "stale")
         else if (m.optInt("value") != Cfg.WIN_VALUE || m.optInt("tier") < Cfg.WIN_TIER) err(id, "not2048")
-        else Engine.solved(c, occ, board, m.getInt("tier")).let { if (it == Solve.REJECTED) err(id, "rejected") else ok(id, null) }
-        "lost" -> if (occ == null || board == null || !Engine.tokens.valid(token, occ, board)) err(id, "stale")
-        else { Engine.lost(c, occ, board); ok(id, context(c)) }
-        "setAlarm" -> { Engine.setAlarm(c, m.getInt("hour"), m.getInt("minute")); ok(id, context(c)) }
-        "permissions" -> { askPermissions(); ok(id, null) }
+        else Engine.solved(c, occ!!, board, m.getInt("tier")).let { if (it == Solve.REJECTED) err(id, "rejected") else ok(id, context(c)) }
+        "taskDone" -> if (!alarmOk) err(id, "stale") else Engine.taskDone(c, occ!!).let { if (it == Solve.REJECTED) err(id, "rejected") else ok(id, context(c)) }
+        "stop" -> if (!alarmOk) err(id, "stale") else { Engine.stop(c, occ!!); ok(id, context(c)) }
+        "lost" -> if (!alarmOk || board == null) err(id, "stale") else { Engine.lost(c, occ!!, board); ok(id, context(c)) }
+        "arm" -> { arm(c, m, host, id, reply); return }
+        "preview" -> if (Sounds.startPreview(c, m.optString("sound"))) ok(id, null) else err(id, "preview")
+        "previewStop" -> { Sounds.stopPreview(); ok(id, null) }
+        "permissions" -> { host.askPermissions(); ok(id, null) }
+        "fullScreen" -> { host.askFullScreen(); ok(id, null) }
         else -> err(id, "unknown")
+      })
+    } catch (e: Exception) { reply(err(id, "bad:" + e.javaClass.simpleName)) }
+  }
+
+  /** Setup -> native "Arm this alarm" confirmation (full summary) -> schedule revision saved WITH the confirmation. Cancel changes nothing. */
+  private fun arm(c: android.content.Context, m: JSONObject, host: Host, id: Any?, reply: (String) -> Unit) {
+    val j = m.getJSONObject("cfg")
+    val task = if (j.isNull("task")) null else j.optString("task").trim().ifEmpty { null }
+    val cfg = Config(if (j.isNull("sound")) null else j.optString("sound"), j.optInt("intensity", 3), j.optBoolean("followUps"), j.optBoolean("vibrate"),
+      j.optBoolean("tandem"), j.optBoolean("fullScreen"), task)
+    val d = Draft(m.getInt("hour"), m.getInt("minute"), cfg)
+    when (Core.apply(Engine.load(c), d, null, System.currentTimeMillis(), ZoneId.systemDefault())) {
+      is Applied.Ok -> reply(ok(id, context(c))) // unchanged and already confirmed
+      Applied.BadSound -> reply(err(id, "sound"))
+      Applied.NeedsConfirm -> {
+        val summary = Core.summary(d.copy(cfg = cfg.copy(task = task?.take(60)))) + "\n\n" + Cfg.LONG_NAME
+        host.confirm("Arm this alarm", summary, "Arm this alarm", "Back") { yes ->
+          if (!yes) return@confirm reply(err(id, "cancelled"))
+          val r = Engine.apply(c, d, System.currentTimeMillis())
+          reply(if (r is Applied.Ok) ok(id, context(c)) else err(id, "rejected"))
+        }
       }
-    } catch (e: Exception) { err(id, "bad:" + e.javaClass.simpleName) }
+    }
   }
 
   private fun ok(id: Any?, ctx: JSONObject?) = JSONObject().put("id", id).put("ok", true).put("ctx", ctx ?: JSONObject.NULL).toString()
   private fun err(id: Any?, why: String) = JSONObject().put("id", id).put("ok", false).put("err", why).toString()
 
+  private fun cfgJson(g: Config) = JSONObject().put("sound", g.sound ?: JSONObject.NULL).put("intensity", g.intensity).put("followUps", g.followUps)
+    .put("vibrate", g.vibrate).put("tandem", g.tandem).put("fullScreen", g.fullScreen).put("task", g.task ?: JSONObject.NULL)
+
   private fun context(c: android.content.Context): JSONObject {
     val s = Engine.load(c)
     val j = JSONObject().put("tier", Cfg.WIN_TIER).put("value", Cfg.WIN_VALUE).put("schema", Cfg.BOARD_SCHEMA)
-      .put("notify", Engine.canNotify(c)).put("exact", Engine.canExact(c))
-    s.sched?.let { j.put("sched", JSONObject().put("hour", it.hour).put("minute", it.minute).put("armed", it.armed).put("nextDue", it.nextDue)) }
-    if (s.active && s.board != null) {
-      j.put("alarm", JSONObject().put("occId", s.occ!!.id).put("boardId", s.board.id).put("token", Engine.tokens.issue(s.occ.id, s.board.id))
-        .put("snapshot", s.board.snapshot ?: JSONObject.NULL).put("score", s.board.score).put("moves", s.board.moves))
+      .put("notify", Engine.canNotify(c)).put("exact", Engine.canExact(c)).put("fullScreenOk", Engine.canFullScreen(c))
+      .put("sounds", JSONArray(Cfg.SOUNDS.map { JSONObject().put("id", it.key).put("name", it.value) }))
+    s.sched?.let {
+      j.put("sched", JSONObject().put("hour", it.hour).put("minute", it.minute).put("armed", it.armed).put("nextDue", it.nextDue)
+        .put("cfg", cfgJson(it.cfg)).put("confirmedAt", it.conf?.takeIf { cf -> cf.cfgRev == it.cfgRev }?.at ?: JSONObject.NULL).put("legacy", it.cfg.sound == null))
     }
+    val o = s.occ
+    if (s.active && o != null && s.board != null) {
+      j.put("alarm", JSONObject().put("occId", o.id).put("boardId", s.board.id).put("token", Engine.tokens.issue(o.id, s.board.id))
+        .put("snapshot", s.board.snapshot ?: JSONObject.NULL).put("score", s.board.score).put("moves", s.board.moves)
+        .put("task", o.cfg.task ?: JSONObject.NULL).put("puzzleSolved", o.puzzleSolved))
+    }
+    j.put("last", o?.let { JSONObject().put("state", it.state.name).put("reason", it.reason) } ?: JSONObject.NULL)
     j.put("free", JSONObject().put("token", Engine.tokens.issue(null, null)).put("snapshot", s.free.snapshot ?: JSONObject.NULL).put("score", s.free.score).put("moves", s.free.moves))
     return j
   }
