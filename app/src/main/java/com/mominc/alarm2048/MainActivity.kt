@@ -36,6 +36,19 @@ interface Host {
 /** Hosts the bundled mini-computer + 2048 board. Leaving the Activity never completes an alarm occurrence. */
 class AlarmActivity : Activity(), Host {
   private lateinit var web: WebView
+  private lateinit var banner: android.widget.TextView
+  /** Never offers, downloads or installs while an occurrence is active (its game / alarm UI / ring belong to it) or the sound is playing. */
+  private val updater: ReleaseUpdater by lazy {
+    ReleaseUpdater(this, isBusy = { Engine.load(this).let { it.active || it.ses.soundOn } },
+      onOffer = { e -> showBanner("Update available (v${e.versionName}). Tap to install.") { updater.install() } },
+      onMessage = { showBanner(it, null) })
+  }
+
+  /** Small non-blocking card over the web UI; a tap runs [tap] (the install), otherwise it only informs. */
+  private fun showBanner(text: String, tap: (() -> Unit)?) {
+    banner.text = text; banner.visibility = android.view.View.VISIBLE
+    banner.setOnClickListener(tap?.let { t -> android.view.View.OnClickListener { banner.setOnClickListener(null); t() } })
+  }
 
   @SuppressLint("SetJavaScriptEnabled")
   override fun onCreate(b: Bundle?) {
@@ -63,7 +76,13 @@ class AlarmActivity : Activity(), Host {
     WebViewCompat.addWebMessageListener(web, "MomAlarmNative", setOf(ORIGIN)) { _, msg: WebMessageCompat, origin: Uri, isMain: Boolean, reply: JavaScriptReplyProxy ->
       if (isMain && origin.toString() == ORIGIN) msg.data?.let { Bridge.handle(this, it, this) { out -> reply.postMessage(out) } }
     }
-    setContentView(web)
+    banner = android.widget.TextView(this).apply {
+      setBackgroundColor(0xFFFFD36E.toInt()); setTextColor(0xFF2A0A44.toInt()); textSize = 14f; setPadding(24, 20, 24, 20); visibility = android.view.View.GONE
+    }
+    setContentView(android.widget.FrameLayout(this).apply {
+      addView(web, android.widget.FrameLayout.LayoutParams(-1, -1))
+      addView(banner, android.widget.FrameLayout.LayoutParams(-1, -2, android.view.Gravity.TOP))
+    })
     web.loadUrl("$ORIGIN/assets/web/index.html")
     if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, OnBackInvokedCallback { back() })
     openedFromNotice(intent)
@@ -81,8 +100,8 @@ class AlarmActivity : Activity(), Host {
   }
 
   override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); openedFromNotice(i); refresh() }
-  override fun onResume() { super.onResume(); Engine.arm(this); refresh() } // returning from a permission screen re-arms
-  override fun onPause() { Sounds.stopPreview(); super.onPause() }
+  override fun onResume() { super.onResume(); Engine.arm(this); refresh(); updater.onResume() } // returning from a permission screen re-arms
+  override fun onPause() { Sounds.stopPreview(); updater.onPause(); super.onPause() }
   private fun refresh() { if (::web.isInitialized) web.evaluateJavascript("window.momRefresh&&momRefresh()", null) }
   override fun onDestroy() { Sounds.stopPreview(); web.destroy(); super.onDestroy() }
 
