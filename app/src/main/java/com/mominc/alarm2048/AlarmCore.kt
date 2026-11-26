@@ -219,6 +219,31 @@ object Board2048 {
   fun hasWin(snapshot: String?) = parse(snapshot)?.any { r -> r.any { it >= Cfg.WIN_TIER } } == true
 }
 
+/** Extra alarm games' completion rules: the Kotlin twin of apps/alarm/games/rules.js (same table, same rulesVersion). judge reads the final STATE, never a UI flag; null = not finished/invalid. */
+object Games {
+  const val RULES_VERSION = 1
+  val IDS = setOf("brick", "pong", "match3", "blocks", "memory", "odd")
+  private fun JSONObject.i(k: String, lo: Int, hi: Int): Int? { val v = opt(k); return if (v is Int || v is Long) (v as Number).toLong().let { if (it in lo..hi) it.toInt() else null } else null }
+  fun judge(gameId: String, rulesVersion: Int, s: JSONObject?): String? {
+    if (rulesVersion != RULES_VERSION || s == null) return null
+    return when (gameId) {
+      "brick" -> { val tot = s.i("bricksTotal", 1, 100) ?: return null; val left = s.i("bricksLeft", 0, tot) ?: return null; val lives = s.i("lives", 0, 4) ?: return null
+        if (left == 0) "won" else if (lives == 0) "lost" else null }
+      "pong" -> { val p = s.i("player", 0, 5) ?: return null; val c = s.i("cpu", 0, 5) ?: return null
+        if (p == 5 && c == 5) null else if (p == 5) "won" else if (c == 5) "lost" else null }
+      "match3" -> { val t = s.i("target", 1, 1000) ?: return null; val pr = s.i("progress", 0, 100000) ?: return null; val sw = s.i("swaps", 0, 20) ?: return null
+        if (pr >= t) "won" else if (sw >= 20) "lost" else null }
+      "blocks" -> { val l = s.i("lines", 0, 1000) ?: return null; val pc = s.i("pieces", 0, 30) ?: return null; val top = s.opt("toppedOut") as? Boolean ?: return null
+        if (l >= 3) "won" else if (top || pc >= 30) "lost" else null }
+      "memory" -> { val pr = s.i("pairs", 0, 6) ?: return null; val at = s.i("attempts", 0, 18) ?: return null
+        if (pr == 6) "won" else if (at >= 18) "lost" else null }
+      "odd" -> { val a = s.i("answered", 0, 12) ?: return null; val c = s.i("correct", 0, a) ?: return null
+        if (a != 12) null else if (c >= 8) "won" else "lost" }
+      else -> null
+    }
+  }
+}
+
 object Core {
   /** Escalation is opt-in per reminder: the "Repeated follow-ups" choice in the Arm-this-alarm flow, with a chosen sound (0.1.0 migrations have none). */
   fun escalates(c: Config) = c.followUps && c.sound != null
@@ -440,6 +465,18 @@ object Core {
     val b = s.board
     if (o == null || o.state != OccState.ACTIVE || o.id != occId || b?.id != boardId || !Board2048.isLoss(b.snapshot)) return s
     return close(s, o.copy(state = OccState.COMPLETED, completedAt = now, reason = "LOSS"))
+  }
+
+  /**
+   * An extra game's terminal result, same effect as the 2048 win/loss: accepted only for the ACTIVE occurrence's CURRENT board (boardId = this attempt), a roundId of that attempt (`<boardId>:<n>`),
+   * a known game and the claimed outcome re-derived by [Games.judge] from the final state. Duplicates/stale attempts find no active occurrence or a different board and change nothing.
+   */
+  fun finishGame(s: State, occId: String, boardId: String, roundId: String, gameId: String, rulesVersion: Int, outcome: String, finalState: JSONObject?, now: Long): State {
+    val o = s.occ
+    if (o == null || o.state != OccState.ACTIVE || o.id != occId || s.board?.id != boardId || !roundId.startsWith("$boardId:")) return s
+    val v = Games.judge(gameId, rulesVersion, finalState)
+    if (v == null || v != outcome) return s
+    return close(s, o.copy(state = OccState.COMPLETED, completedAt = now, reason = if (v == "won") "WIN" else "LOSS"))
   }
 
   /** The one place an occurrence ends: bumps the generation (queued callbacks die), clears notices, sound and the next deadline. */

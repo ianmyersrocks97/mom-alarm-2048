@@ -46,6 +46,12 @@ object Bridge {
         else if (m.optInt("value") != Cfg.WIN_VALUE || m.optInt("tier") < Cfg.WIN_TIER) err(id, "not2048")
         else Engine.solved(c, occ!!, board, m.getInt("tier")).let { if (it == Solve.REJECTED) err(id, "rejected") else ok(id, context(c, null)) }
         "lost" -> if (!alarmOk || board == null) err(id, "stale") else if (Engine.lost(c, occ!!, board)) ok(id, context(c, null)) else err(id, "playable")
+        // extra games (brick, ...): {occId, boardId, token, roundId:"<boardId>:<n>", gameId, rulesVersion, outcome:"won"|"lost", finalState:{...}}; native re-judges from finalState (Games.judge)
+        "gameDone" -> if (!alarmOk || board == null) err(id, "stale") else {
+          val gid = m.optString("gameId")
+          if (gid !in Games.IDS) err(id, "unknown_game")
+          else if (Engine.gameDone(c, occ!!, board, m.optString("roundId"), gid, m.optInt("rulesVersion", -1), m.optString("outcome"), m.optJSONObject("finalState"))) ok(id, context(c, null)) else err(id, "rejected")
+        }
         // the hold itself is the UI's; native refuses a claim that is clearly shorter than the ~3 s hold
         "emergency" -> if (occ == null || Engine.remOf(c, occ) == null) err(id, "stale") else if (m.optLong("heldMs") < Cfg.EMERGENCY_HOLD_MS) err(id, "hold") else { Engine.emergency(c, occ); ok(id, context(c, null)) }
         "snooze" -> if (occ == null) err(id, "stale") else data(id, JSONObject().put("until", Engine.snooze(c, occ)))

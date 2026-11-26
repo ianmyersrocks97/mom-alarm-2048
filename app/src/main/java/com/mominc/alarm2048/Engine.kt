@@ -316,6 +316,12 @@ object Engine {
     return mutate<Boolean>(c, r, f = { s -> Core.lose(s, occ, board, now()).let { n -> n to (n.occ != s.occ) } }) { old, _, x -> if (x && old != null) cancelCampaign(c, old) }
   }
 
+  /** An extra game's result (re-judged natively from its final state). Returns whether it dismissed the occurrence. */
+  fun gameDone(c: Context, occ: String, board: String, round: String, game: String, rv: Int, outcome: String, fin: org.json.JSONObject?): Boolean {
+    val r = remOf(c, occ) ?: return false
+    return mutate<Boolean>(c, r, f = { s -> Core.finishGame(s, occ, board, round, game, rv, outcome, fin, now()).let { n -> n to (n.occ != s.occ) } }) { old, _, x -> if (x && old != null) cancelCampaign(c, old) }
+  }
+
   /** Optional alternative exit; the caller (ExtrasHost) has already validated the proof against the reminder's selected challenge. */
   fun checkedIn(c: Context, occ: String): Boolean {
     val r = remOf(c, occ) ?: return false
