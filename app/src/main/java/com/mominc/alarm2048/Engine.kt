@@ -122,6 +122,7 @@ object Engine {
     mutate<Post?>(c, { s -> Core.onRepeat(s, occId, gen, now(), ring).let { p -> (p?.state ?: s) to p } }) { _, _, p ->
       if (p == null) return@mutate
       if (p.post) {
+        android.util.Log.i("MomAlarm", "ALERT stage=${p.stage + 1} id=${p.notifId} sinceT0=${now() - (p.state.occ?.due ?: 0)}ms next=${p.nextAt - (p.state.occ?.due ?: 0)}ms")
         val ringing = p.ringMs > 0 && startRing(c, occId, gen, p.ringMs)
         if (p.ringMs > 0 && !ringing) mutate(c, { s -> Core.ringEnded(s, occId, gen) to Unit })
         record(c, p.notifId, if (post(c, occId, p, ringing)) "POSTED" else "BLOCKED")

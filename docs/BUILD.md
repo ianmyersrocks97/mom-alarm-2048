@@ -1,6 +1,33 @@
-# Build and status — ADHD (com.mominc.alarm2048) 0.2.0
+# Build and status — MOM's: 2048 Reminder (com.mominc.alarm2048) 0.3.0
 
-Visible name **ADHD**; long name "ADHD — Alarm for the Distracted, Hungry & Disorganized" appears in the menu, notices and the Arm dialog (the launcher label has to stay short).
+Visible name **MOM's: 2048 Reminder** (application, activity, every launcher alias, in-app title; `MOM\'s:` escaped in strings.xml). 0.3.0 changes are in the
+section below; the 0.2.0 contract after it still applies except where 0.3.0 says otherwise.
+
+    python tools/gen_stage_art.py       # stage faces -> launcher (adaptive/legacy/round), notification large icons, in-app images
+    gradlew.bat --no-daemon testDebugUnitTest assembleDebug   # output renamed to dist/moms-2048-reminder-0.3.0.apk (+ .sha256)
+
+## 0.3.0 contract (supersedes the 0.2.0 text where it differs)
+- **Stage art**, Ian's upload order, stage 1 = default: stage1 7636, stage2 7634, stage3 7635, stage4 7633 (`D:/outputs/moms-suite-1125/2048-stages/`). Resize/pad only.
+- **Launcher**: four `activity-alias` entries targeting `AlarmActivity` (the class formerly `MainActivity`). `.MainActivity` is now the stage 1 alias, so the 0.2.0
+  component name (and a pinned shortcut to it) survives the update; `.LauncherStage2..4` start disabled. `StageIcons.sync` enables the wanted alias first and then disables
+  the others, and does nothing when the enabled set already matches (`StageIcons.plan`). The logo = highest unresolved stage across reminders, ties to the earliest due, stage 1 when none.
+- **Escalation** is measured from the due time T0 (not from delivery): alerts at 0, 300, 480, 540 s, then every 30 s on stage 4. One exact alarm per occurrence
+  (`REPEAT`, same PendingIntent slot, so a re-schedule replaces it) re-armed to the next deadline; a late delivery posts ONE alert at the current stage; a duplicate for the same slot posts nothing.
+  Each alert plays the chosen sound once (RingService, not looped, 20 s safety bound; a new play replaces the previous one, so plays never overlap).
+  Notification: title `MOM's: 2048 Reminder`, body per stage, stage face as the large icon, small icon stays the monochrome system alarm glyph, `VISIBILITY_PRIVATE` with a label-free public version.
+  Stage 4 adds "Play 2048" and "Reminder settings". There is no one-tap Stop; OS notification controls still work.
+- **Opt-in**: the existing "Arm this alarm" confirmation is the opt-in, specifically its **Repeated follow-ups** choice (now labelled "Escalating alerts") together with a chosen sound.
+  A 0.2.0 alarm armed with follow-ups on keeps escalating (now on the new timings). One armed with follow-ups OFF stays one notice, and a 0.1.0 migration (no sound) stays one notice:
+  they declined or never gave consent, so they were not migrated into escalation. Intensity and the companion notice are gone (stored fields ignored).
+- **Stopping**: a win (native re-checks the persisted board holds a 2048 tile) or a loss (native re-checks the persisted board is full AND no equal neighbours horizontally or vertically)
+  dismisses THIS occurrence at any stage; no 2048 tile is required for a loss. Opening/tapping/swiping/restarting/abandoning does nothing. `Core.turnOff` refuses while an escalating
+  occurrence is younger than T0+540 s (UI shows the countdown) and otherwise disables the reminder (revision bumped, scheduling cancelled, text kept, active occurrence ended as SETTINGS_OFF).
+  Emergency stop = hold ~3 s (native refuses < 2.5 s) in the game screen or Settings; ends the occurrence as EMERGENCY, never disables the reminder.
+- **State per occurrence** (adapted names): reminderId = `sched.id`; occurrenceId = `occ.id`; dueAt = `occ.due`; stage = derived from T0 (`Core.stageAt`), last alerted slot in `ses.slot`;
+  nextDeadline = `ses.nextAt`; enabled = `sched.enabled`; outcome = `occ.state` + `occ.reason` (WIN, LOSS, EMERGENCY, SETTINGS_OFF, MISSED_WHILE_OFF); stage 4 latch = stage derived from elapsed time,
+  so it cannot be reset by reopening or restarting a game; revision token = `sched.rev` + `ses.generation`.
+- **Open limits**: the app has ONE reminder (0.2.0's single daily alarm); the pure core is per-occurrence and tested with two independent reminders, but there is no reminder list UI.
+  Deadlines use the wall clock (`setAlarmClock`/`setExactAndAllowWhileIdle`), so moving the device clock forward shortens the Settings-off lock; Android gives no 30 s guarantee under Doze.
 
 JDK `C:\Tools\jdk-21` (the `C:\myr5-work\world-bake\tools\...` JDK named in 0.1.0 is gone), SDK `D:\Tools\Android` (local.properties: `sdk.dir=D\:\Tools\Android`).
 Toolchain copied from little-boyfriend-live (AGP 9.3.2, Gradle 9.7.1, compile/target SDK 37, min 29); Gradle user home is the shared default.
