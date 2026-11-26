@@ -49,3 +49,5 @@ input[type=time]{min-height:40px;font:inherit;font-size:16px;background:#0e1820;
 .flat #glass{display:none}
 .flat #screen{position:relative;left:auto;top:auto;width:auto;height:100%;transform:none!important;border-radius:0;clip-path:none}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+#settings{position:fixed;inset:0;z-index:10;background:#140923;overflow:hidden}#settings[hidden]{display:none}

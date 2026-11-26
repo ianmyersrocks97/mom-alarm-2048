@@ -65,10 +65,16 @@ export const adapter = {
   /** The UI enforces the ~3 s hold (adapter passes heldMs); native refuses a claim shorter than 2.5 s and only ends an ACTIVE occurrence. */
   async emergencyStop(occId, heldMs = 3000) { const r = await call('emergency', {occId, heldMs}); if (r.ok) { pull(); emit('change'); } return !!r.ok; },
   async history() { const r = await call('history'); return r.ok ? r.data : []; },
-  async exportData() { const r = await call('export'); return r.ok ? r.data.text : ''; },
+  /** The WebView cannot download a Blob, so the file goes out through the system file picker (SAF) here; the UI's own Blob link is then a harmless no-op. A cancelled picker rejects. */
+  async exportData() {
+    const r = await call('export');
+    if (!r.ok) throw new Error('export');
+    const f = await call('exportFile');
+    if (!(f.ok && f.data.saved)) throw new Error('cancelled');
+    return r.data.text;
+  },
   async importData(text) { const r = await call('import', {text}); return r.ok ? r.data : {ok: false, error: 'invalid'}; },
   /** Android extras: save / load the backup through the system file picker (SAF). */
-  async exportFile() { const r = await call('exportFile'); return !!(r.ok && r.data.saved); },
   async importFile() { const r = await call('importFile'); return r.ok ? r.data : {ok: false, error: r.err || 'cancelled'}; },
   async checkUpdate() { const r = await call('checkUpdate'); return r.ok ? r.data : {state: 'error'}; },
   async applyUpdate() { await call('applyUpdate'); },
@@ -76,6 +82,8 @@ export const adapter = {
   async setPrefs(p) { const r = await call('setPrefs', {reducedMotion: !!p.reducedMotion, highContrast: !!p.highContrast}); if (r.ok) pull(); return r.ok ? r.data : p; },
   /** Opens the 2048 board; occurrence-bound when occId. The host page defines window.momPlay. */
   playChallenge(occId) { window.momPlay?.(occId); },
+  /** Lane A2's narrow ops (enroll/enrolled/verify QR+NFC+motion, overlay, webhook, refresh): extras('webhook.get'), extras('enroll', {kind:'nfc'}) ... */
+  async extras(op, args = {}) { const r = await call('extras.' + op, {args}); return r.ok ? r.data : {ok: false, error: r.err || 'failed'}; },
   /** Android extras. */
   async snooze(occId) { const r = await call('snooze', {occId}); return r.ok ? r.data.until : 0; },
   async diagnose(id) { const r = await call('diagnose', {rid: id}); return r.ok ? r.data.started : []; },

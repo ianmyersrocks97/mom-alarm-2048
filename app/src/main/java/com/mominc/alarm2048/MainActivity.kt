@@ -30,6 +30,7 @@ private const val REQ_NOTIFY = 1
 private const val REQ_EXPORT = 20
 private const val REQ_IMPORT = 21
 private const val REQ_PERM = 22
+private const val REQ_CHOOSE = 23
 private val BORDER = intArrayOf(0xFFFFD36E.toInt(), 0xFFFF9A3C.toInt(), 0xFFFF4D4D.toInt(), 0xFFB00020.toInt())
 
 /**
@@ -44,6 +45,7 @@ class AlarmActivity : Activity(), Host {
   private var pulse: ObjectAnimator? = null
   private var pendingExport: Pair<String, (Boolean) -> Unit>? = null
   private var pendingImport: ((String?) -> Unit)? = null
+  private var chooser: android.webkit.ValueCallback<Array<Uri>>? = null
 
   /** Never offers, downloads or installs while an occurrence is active (its game / alarm UI / ring belong to it) or the sound is playing. */
   private val updater: ReleaseUpdater by lazy {
@@ -75,6 +77,11 @@ class AlarmActivity : Activity(), Host {
       setBackgroundColor(0xFF1C0A3D.toInt())
       webChromeClient = object : android.webkit.WebChromeClient() {
         override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean { android.util.Log.i("MomAlarmJS", "${m.message()} (${m.sourceId()}:${m.lineNumber()})"); return true }
+        /** The settings UI's Import uses <input type=file>: route it through the system file picker (SAF). */
+        override fun onShowFileChooser(v: WebView, cb: android.webkit.ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
+          chooser?.onReceiveValue(null); chooser = cb
+          return try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_CHOOSE); true } catch (_: Exception) { chooser = null; cb.onReceiveValue(null); false }
+        }
       }
       webViewClient = object : WebViewClient() {
         override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? = loader.shouldInterceptRequest(r.url)
@@ -193,6 +200,8 @@ class AlarmActivity : Activity(), Host {
       val p = pendingExport; pendingExport = null
       val ok = res == RESULT_OK && uri != null && try { contentResolver.openOutputStream(uri)?.use { it.write(p!!.first.toByteArray()) } != null } catch (_: Exception) { false }
       p?.second?.invoke(ok)
+    } else if (req == REQ_CHOOSE) {
+      chooser?.onReceiveValue(if (res == RESULT_OK && uri != null) arrayOf(uri) else null); chooser = null
     } else if (req == REQ_IMPORT) {
       val cb = pendingImport; pendingImport = null
       val text = if (res == RESULT_OK && uri != null) try { contentResolver.openInputStream(uri)?.use { it.readNBytes(Bridge.MAX_TEXT + 1).toString(Charsets.UTF_8) } } catch (_: Exception) { null } else null
