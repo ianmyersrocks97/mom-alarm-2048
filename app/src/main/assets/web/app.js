@@ -82,7 +82,6 @@ async function enter(kind, occ) {
   $('mode').innerHTML = icon(kind === 'alarm' ? 'bell' : 'board2048');
   $('msg').textContent = kind === 'alarm' ? 'Play 2048 to the end (win or lose) to dismiss this reminder.' : 'Free play. Never touches the alarm.';
   show('play'); draw(); paintActs();
-  acked = false; // the first touch below silences the current sound; it never dismisses anything
   if (kind === 'alarm' && game.over) await finishLoss(); // a restored board with no moves left is a genuine loss
 }
 
@@ -121,7 +120,7 @@ async function finishLoss() {
   else window.momRefresh();
 }
 function dismissed(text) {
-  mode = 'won'; $('acts').hidden = true; refreshCtx(); $('msg').textContent = text;
+  mode = 'won'; settingsUi?.say?.('gameDone'); $('acts').hidden = true; refreshCtx(); $('msg').textContent = text;
   setTimeout(() => { if (mode === 'won') goMenu(); }, 2500);
 }
 
@@ -142,10 +141,7 @@ addEventListener('keydown', e => {
 });
 
 $('playback').onclick = goMenu; // leaving never completes anything
-let acked = true;
-$('screen').addEventListener('pointerdown', () => { // a touch on the alarm screen = you are looking at it. A full-screen launch alone is not.
-  if (mode === 'alarm' && !acked && sess) { acked = true; call('ack', {occId: sess.occId, boardId: sess.boardId, token: sess.token}); }
-}, true);
+// Touching or playing the alarm board never acknowledges or silences the alarm; only win/loss, emergency stop or settings-off end it.
 /** Emergency stop: a deliberate ~3 s hold, available at every stage (game screen and Settings). Ends THIS occurrence only; the reminder stays on. */
 function holdToStop(btn) {
   const label = btn.textContent; let t0 = 0, timer = 0;

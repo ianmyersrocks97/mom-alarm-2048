@@ -446,13 +446,12 @@ object Core {
   private fun close(s: State, o: Occurrence, st: AlertState = AlertState.ACKNOWLEDGED) = s.copy(occ = o, board = null,
     ses = s.ses.copy(state = st, generation = s.ses.generation + 1, posted = emptyList(), soundOn = false, nextAt = 0))
 
-  /** A real move on the alarm board is the user's own engagement: it silences the current sound. Creating a fresh board (moves 0) is not. */
+  /** Saves the board only. Playing never touches the alert session: the ring keeps sounding until win/loss, emergency stop, settings-off or its natural end. */
   fun persist(s: State, occId: String?, boardId: String?, snap: String, score: Long, moves: Int, now: Long = 0): State {
     if (occId == null) return s.copy(free = Free(snap, score, moves))
     val o = s.occ
     if (o == null || !s.active || o.id != occId || s.board?.id != boardId) return s
-    val engaged = if (now > 0 && moves > 0 && s.ses.state != AlertState.SILENCED) s.ses.copy(state = AlertState.ACKNOWLEDGED, ackAt = now, soundOn = false) else s.ses
-    return s.copy(board = Board(boardId!!, snap, score, moves), ses = engaged)
+    return s.copy(board = Board(boardId!!, snap, score, moves))
   }
 }
 

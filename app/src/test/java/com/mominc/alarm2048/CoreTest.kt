@@ -162,12 +162,13 @@ class CoreTest {
     assertEquals(OccState.ACTIVE, s.occ!!.state)
   }
 
-  @Test fun aFreshBoardIsNotEngagementButARealMoveIs() {
+  @Test fun aMoveNeverSilencesTheRing() {
     val s = repeatAt(fire(armed()), 0)!!.state
     val fresh = Core.persist(s, s.occ!!.id, s.board!!.id, "NEW", 0, 0, 5_000)
     assertEquals(AlertState.ALERTING, fresh.ses.state); assertTrue(fresh.ses.soundOn) // a full-screen launch must keep ringing
     val moved = Core.persist(s, s.occ!!.id, s.board!!.id, "M", 4, 1, 5_000)
-    assertEquals(AlertState.ACKNOWLEDGED, moved.ses.state); assertFalse(moved.ses.soundOn)
+    assertEquals(AlertState.ALERTING, moved.ses.state); assertTrue(moved.ses.soundOn) // a move saves the board only
+    assertEquals(s.ses, moved.ses); assertEquals(1, moved.board!!.moves)
   }
 
   @Test fun tappingOrOpeningAcknowledgesButNeverCompletes() {
