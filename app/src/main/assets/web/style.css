@@ -2,9 +2,16 @@ html,body{margin:0;height:100%;background:radial-gradient(ellipse at 50% 40%,#3a
 #app{position:fixed;inset:0;margin:0 auto;width:min(620px,100vw)}
 #stage{position:absolute;inset:0;pointer-events:none}
 #stage canvas{display:block;width:100%;height:100%}
-/* Screen + glass: same look as the Coach Reminders computer (reminders-computer.css, glb-v5). */
-#screen{position:absolute;box-sizing:border-box;overflow:hidden;padding:14px;border-radius:16px;clip-path:inset(0 round 16px);background:#17252d;backface-visibility:hidden;box-shadow:inset 0 0 0 8px #080d12,inset 0 10px 18px #000c;touch-action:none;z-index:1;left:8%;top:30%;width:84%;height:30%}
-#glass{position:absolute;box-sizing:border-box;pointer-events:none;z-index:2;border:9px solid #070c11;border-radius:16px;background:linear-gradient(120deg,#defaff14,transparent 35%,#91d6ff08);box-shadow:inset 0 5px 12px #0009,0 1px 1px #9baebc66;backface-visibility:hidden}
+/* The CRT: a plain rect over the glass (computer.js sets left/top/width/height from a straight-on camera). The reminders app and the 2048 board both live in it. */
+#crt{position:absolute;box-sizing:border-box;overflow:hidden;border-radius:20px;clip-path:inset(0 round 20px);background:#0f0619;z-index:1;left:4%;top:10%;width:92%;height:46%}
+#settings{position:absolute;inset:0;background:transparent;overflow:hidden}#settings[hidden]{display:none}
+#settings .ms{position:absolute}
+#fx{position:absolute;inset:0;z-index:30;pointer-events:none;border-radius:inherit;
+  background:repeating-linear-gradient(0deg,rgba(214,170,255,.05) 0 1px,transparent 1px 3px),radial-gradient(ellipse at 50% 50%,transparent 62%,rgba(0,0,0,.34) 100%);box-shadow:inset 0 0 14px rgba(0,0,0,.55)}
+/* console keys: transparent hit areas placed by computer.js over the keycaps */
+button.ck{position:absolute;z-index:2;margin:0;padding:0;border:0;border-radius:10px;background:transparent;min-height:0;touch-action:none;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+button.ck:focus-visible{outline:3px solid #ffd36e;outline-offset:-3px}
+button.ck:active{background:rgba(255,211,110,.14)}
 section[hidden]{display:none}
 section{height:100%;display:flex;flex-direction:column;gap:6px;padding:6px 8px;box-sizing:border-box}
 h1,h2{margin:0;font-size:17px;letter-spacing:.14em;color:#fff}
@@ -36,22 +43,28 @@ input[type=checkbox],input[type=radio]{width:22px;height:22px;flex:none}
 input[type=time]{min-height:40px;font:inherit;font-size:16px;background:#0e1820;color:#fff;border:1px solid #6b5890;border-radius:6px}
 #play header{display:flex;align-items:center;justify-content:space-between;gap:6px}
 #play header button{min-height:32px;padding:2px 8px;font-size:12px}
-#play{padding:2px 6px}
+#settings.playing{z-index:7;pointer-events:none}
+#play{position:absolute;inset:0;padding:0 0 46px;background:radial-gradient(120% 80% at 50% 25%,#2e1250 0%,#190a2c 60%,#0f0619 100%)}
+#play header{height:44px;flex:none;padding:0 4px}
+#play header button{width:48px;min-height:48px;display:grid;place-items:center}
 #board{align-self:center;width:var(--bs,150px);height:var(--bs,150px);display:grid;grid-template:repeat(4,1fr)/repeat(4,1fr);gap:3px;background:#2a0a44;padding:3px;border-radius:6px;touch-action:none;user-select:none}
 .cell{display:flex;align-items:center;justify-content:center;border-radius:4px;background:#3b1a5e;font-weight:700;color:#ffd36e;font-size:calc(var(--bs,150px)/13)}
 .cell[data-t]{background:hsl(calc(270 - var(--t)*18) 55% calc(22% + var(--t)*2.5%));box-shadow:inset 0 0 0 1px #ffd36e55}
 .cell[data-t="11"],.cell[data-t="12"]{font-size:calc(var(--bs,150px)/18)}
 .cell[data-t="12"]{background:#ffd36e;color:#2a0a44}
 #msg{min-height:16px;font-size:11px;text-align:center}
-#acts button{min-height:30px;padding:2px 10px;font-size:12px}
-#acts{justify-content:center}
+#acts{position:absolute;top:0;right:56px;width:104px;height:44px;z-index:5;flex-wrap:nowrap}
+#acts button{flex:1;min-height:44px;display:grid;place-items:center}
 .flat #stage{display:none}
-.flat #glass{display:none}
-.flat #screen{position:relative;left:auto;top:auto;width:auto;height:100%;transform:none!important;border-radius:0;clip-path:none}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 
-#settings{position:fixed;inset:0;z-index:10;background:#140923;overflow:hidden}#settings[hidden]{display:none}
 
 .vh{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}
 #play .g{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;display:block}
 #stop .g{width:32px;height:32px;margin:auto}
+
+.flat #stage{display:none}
+.flat #crt{position:relative;left:auto;top:auto;width:auto;height:100%;border-radius:0;clip-path:none}
+.flat button.ck{display:none}
+/* colour drawer stays between the play header (emergency stop must stay reachable) and the MOM subtitle dock */
+#play .gc-root{inset:44px 0 48px}

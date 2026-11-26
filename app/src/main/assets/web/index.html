@@ -7,22 +7,25 @@
 <meta name="theme-color" content="#1c0a3d">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="ui/settings.css">
+<link rel="stylesheet" href="ui/game-colors.css">
 <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/"}}</script>
 </head>
 <body>
 <div id="app">
   <div id="stage"><canvas aria-hidden="true"></canvas></div>
-  <div id="screen" aria-live="polite">
-    <section id="play" hidden>
-      <header><img class="logo" alt="Reminder stage 1 of 4" src="stage/stage1.png"><strong id="mode" aria-hidden="true"></strong><span id="score"></span><button id="playback" class="alt" type="button" aria-label="Menu"></button></header>
-      <div id="board" role="application" aria-label="2048 board. Swipe or use arrow keys."></div>
+  <div id="crt">
+    <div id="settings"></div>
+    <section id="play" class="al-play" hidden>
+      <header><strong id="mode" aria-hidden="true"></strong><span id="score"></span><button id="playback" class="alt" type="button" aria-label="Back to the reminders"></button></header>
+      <div id="board" class="al-board" role="application" aria-label="2048 board. Swipe or use arrow keys."></div>
       <p id="msg" class="vh" role="status"></p>
       <div id="acts" class="row" hidden><button id="stop" class="alt hold" type="button" aria-label="Emergency stop (hold 3 s)"></button></div>
     </section>
+    <div id="fx" aria-hidden="true"></div>
   </div>
-  <div id="glass" aria-hidden="true"></div>
+  <button class="ck" data-key="up" type="button" aria-label="Console key: scroll up"></button><button class="ck" data-key="down" type="button" aria-label="Console key: scroll down"></button>
+  <button class="ck" data-key="prev" type="button" aria-label="Console key: previous section"></button><button class="ck" data-key="next" type="button" aria-label="Console key: next section"></button>
 </div>
-<div id="settings" hidden></div>
 <script type="module" src="app.js"></script>
 </body>
 </html>

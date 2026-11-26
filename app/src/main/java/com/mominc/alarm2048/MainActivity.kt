@@ -47,9 +47,13 @@ class AlarmActivity : Activity(), Host {
   private var pendingImport: ((String?) -> Unit)? = null
   private var chooser: android.webkit.ValueCallback<Array<Uri>>? = null
 
-  /** Never offers, downloads or installs while an occurrence is active (its game / alarm UI / ring belong to it) or the sound is playing. */
+  /** Never offers, downloads or installs while an occurrence is active (its game / alarm UI / ring belong to it), the sound is playing,
+   *  or a reminder is due within 10 minutes (an install restarts the process; MY_PACKAGE_REPLACED re-arms, but never race a due alarm). */
   private val updater: ReleaseUpdater by lazy {
-    ReleaseUpdater(this, isBusy = { Engine.load(this).entries.any { it.st.active } || RingService.owner != null },
+    ReleaseUpdater(this, isBusy = {
+      val now = System.currentTimeMillis()
+      Engine.load(this).entries.any { it.st.active || it.st.sched?.let { s -> s.enabled && s.nextDue - now in 0..10 * 60_000L } == true } || RingService.owner != null
+    },
       onOffer = { e -> Updates.phase = "available"; Updates.version = e.versionName; showBanner("Update available (v${e.versionName}). Tap to install.") { updater.install() } },
       onMessage = {
         Updates.phase = when { it.startsWith("Downloading") -> "downloading"; it.startsWith("Update failed") -> "error"; it.contains("ready") -> "ready"; else -> Updates.phase }

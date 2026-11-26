@@ -3,6 +3,7 @@ import {mountComputer} from './computer.js';
 import {adapter, call, setFallback} from './android-adapter.js';
 import {HOLD_MS} from './stages.js';
 import {icon} from './ui/glyphs.js';
+import {mountGameColors} from './ui/game-colors.js';
 
 const $ = id => document.getElementById(id);
 $('playback').innerHTML = icon('back'); $('stop').innerHTML = icon('octagon');   // wordless play screen; names stay in aria-label
@@ -15,13 +16,15 @@ setFallback((type, m) => {
   return {ok: true, ctx: {stage: 1, tier: WIN_TIER, value: WIN_VALUE, alarms: [], free: dev.free}, data: []};
 });
 
-let ctx = null, mode = 'menu', game = null, sess = null, busy = Promise.resolve(), unlockAt = 0, lw = 300, lh = 260, leftPlayAt = 0, settingsUi = null;
+let ctx = null, mode = 'menu', game = null, sess = null, busy = Promise.resolve(), unlockAt = 0, lw = 300, lh = 260, leftPlayAt = 0, settingsUi = null, gc = null, comp = null, repT = 0, repI = 0;
+const stopRepeat = () => { clearTimeout(repT); clearInterval(repI); repT = repI = 0; };
+const syncKeys = () => { const play = !$('play').hidden; comp?.setKeys?.(!play && !!settingsUi?.canTab(-1), !play && !!settingsUi?.canTab(1)); };
 
 /**
  * Two views. "menu" = the wordless settings UI (lane V, `ui/`) full-bleed over everything, with MOM's face behind it; it consumes only the contract adapter.
  * "play" = the 2048 board in the 3D computer's screen (free play, or an occurrence-bound alarm board with the 3 s hold emergency stop).
  */
-const show = name => { $('settings').hidden = name !== 'menu'; $('play').hidden = name !== 'play'; $('screen').style.visibility = name === 'play' ? 'visible' : 'hidden'; };
+const show = name => { const play = name === 'play'; $('play').hidden = !play; $('settings').classList.toggle('playing', play); settingsUi?.setPlaying(play); syncKeys(); if (!play) gc?.close(); relayout(); };   // one CRT: the reminders app, or the 2048 board over it
 
 /** The one in-app logo (game header) always shows the app-wide stage. */
 function paintLogo(stage) {
@@ -161,13 +164,35 @@ function holdToStop(btn) {
 }
 holdToStop($('stop'));
 function size(w, h) { lw = w; lh = h; relayout(); }
-function relayout() { // the Stop / Task done row costs board height only while it is shown
-  $('app').style.setProperty('--bs', Math.max(96, Math.min(lw - 44 - 16, lh - 44 - 66 - ($('acts').hidden ? 0 : 36))) + 'px');
+function relayout() { // the Stop row costs board height only while it is shown
+  $('app').style.setProperty('--bs', Math.max(96, Math.min(lw - 16, lh - 44 - 10 - 46)) + 'px');
 }
+// ---- console keys: up/down scroll the active scroller (tap 64 px, hold repeats after 350 ms); right keys step tabs. Never while the board shows. ----
+const keyEl = k => document.querySelector(`[data-key="${k}"]`);
+for (const [k, dir] of [['up', -1], ['down', 1]]) {
+  const b = keyEl(k);
+  b.addEventListener('pointerdown', e => {
+    e.preventDefault(); if (!$('play').hidden || !settingsUi) return; stopRepeat();
+    try { b.setPointerCapture(e.pointerId); } catch {}
+    settingsUi.scrollStep(dir); repT = setTimeout(() => { repI = setInterval(() => { if (!settingsUi.scrollStep(dir)) stopRepeat(); }, 90); }, 350);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture', 'pointerleave']) b.addEventListener(ev, stopRepeat);
+  b.addEventListener('contextmenu', e => e.preventDefault());
+  b.addEventListener('click', e => { if (e.detail === 0 && $('play').hidden) settingsUi?.scrollStep(dir); });   // keyboard / assistive activation: one step
+}
+for (const [k, d] of [['prev', -1], ['next', 1]]) {
+  const b = keyEl(k);
+  b.addEventListener('pointerdown', e => e.preventDefault());
+  b.addEventListener('click', () => { if ($('play').hidden) settingsUi?.tab(d); });
+}
+addEventListener('blur', stopRepeat);
 function boot() {
   $('app').style.setProperty('--bs', '150px');
-  mountComputer($('stage'), $('screen'), $('glass'), (lw, lh) => size(lw, lh)).then(r => { if (!r.ok) { document.body.classList.add('flat'); size(300, 260); } });
-  import('./ui/settings.js').then(m => { settingsUi = m.mountSettings($('settings'), adapter); }).catch(e => console.log('settings ui failed: ' + e));
+  gc = mountGameColors($('play'));   // game-only colour panel: rail/handle + drawer inside the glass
+  $('play').addEventListener('click', e => { const k = e.target.closest?.('.gc-root [data-k]')?.dataset.k; if (k) settingsUi?.say(k); }, true);   // MOM's subtitle for each colour control
+  mountComputer($('stage'), {crt: $('crt'), up: keyEl('up'), down: keyEl('down'), prev: keyEl('prev'), next: keyEl('next')}, ({crt}) => size(crt.w, crt.h))
+    .then(r => { comp = r; if (!r.ok) { document.body.classList.add('flat'); size(300, 260); } syncKeys(); });
+  import('./ui/settings.js').then(m => { settingsUi = m.mountSettings($('settings'), adapter, {embedded: true, onGame: () => window.momPlay(null), onState: () => { stopRepeat(); syncKeys(); }}); settingsUi.setPlaying(!$('play').hidden); syncKeys(); }).catch(e => console.log('settings ui failed: ' + e));
   refreshCtx().then(() => { if (ctx.alarm) enter('alarm'); else goMenu(); });
 }
 boot();
