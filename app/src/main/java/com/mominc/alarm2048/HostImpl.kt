@@ -8,14 +8,18 @@ import com.mominc.alarm2048.extra.Challenge
 import com.mominc.alarm2048.extra.Extras
 import com.mominc.alarm2048.extra.ExtrasHost
 import com.mominc.alarm2048.extra.NextInfo
+import android.provider.Settings
+import com.mominc.alarm2048.extra.Enroll
+import com.mominc.alarm2048.extra.ExtrasBridge
+import com.mominc.alarm2048.extra.ExtrasOutputs
 import org.json.JSONObject
 
 /** Process start: publish the host the adapters consume, and put right any alarm-stream raise a killed session left behind. */
 class App : Application() {
   override fun onCreate() {
     super.onCreate()
-    Extras.host = HostImpl
-    if (DirectBoot.unlocked(this)) restoreStreamBoost(this) else Unit
+    Extras.host = HostImpl // adapters (widget, tile, shortcuts, NFC/QR/motion, overlay, webhook) read the alarm through this seam
+    if (DirectBoot.unlocked(this)) { restoreStreamBoost(this); ExtrasHook.refresh(this) }
   }
 }
 
@@ -38,14 +42,14 @@ object HostImpl : ExtrasHost {
     return Challenge(k, ch.optString("code").takeIf { !ch.isNull("code") && it.isNotEmpty() }, ch.optString("nfc").takeIf { !ch.isNull("nfc") && it.isNotEmpty() }, ch.optInt("steps"))
   }
 
-  /** qr/nfc/motion are verifiable natively (payload / step count); math and pattern are web-UI challenges with no native proof, so they are refused here. */
+  /** qr/nfc: the proof is the enrolled hash (constant-time compare); motion: `shake:N` (N >= 10) or `steps:N` (N >= the reminder's target). math/pattern are web-UI challenges with no native proof. */
   override fun checkIn(ctx: Context, occId: String, kind: String, proof: String): Boolean {
     val ch = challengeFor(ctx, occId) ?: return false
     if (ch.kind != kind || proof.isEmpty()) return false
     val ok = when (kind) {
-      "qr" -> ch.code != null && proof == ch.code
-      "nfc" -> ch.nfc != null && proof == ch.nfc
-      "motion" -> (proof.toIntOrNull() ?: -1) >= maxOf(1, ch.steps)
+      "qr" -> Enroll.same(ch.code, proof)
+      "nfc" -> Enroll.same(ch.nfc, proof)
+      "motion" -> proof.substringAfter(':', "").toIntOrNull()?.let { n -> if (proof.startsWith("shake:")) n >= 10 else proof.startsWith("steps:") && n >= maxOf(1, ch.steps) } == true
       else -> false
     }
     return ok && Engine.checkedIn(ctx, occId)
@@ -70,19 +74,19 @@ object HostImpl : ExtrasHost {
   }
 }
 
-/**
- * ROUND 2 CALL SITE. Lane A2's `extra.ExtrasOutputs.onStage(ctx, occId, stage)` / `onIdle(ctx)` (widget, tile, overlay, webhook refresh) are looked up by
- * reflection so this build compiles and runs without them: a missing class or method is a silent no-op, and a failing one can never touch the alarm.
- */
+/** The session's calls into lane A2's adapters. Best effort: nothing here can throw into, delay or replace ringing. */
 object ExtrasHook {
-  private const val CLS = "com.mominc.alarm2048.extra.ExtrasOutputs"
-  private fun call(name: String, types: Array<Class<*>>, vararg args: Any?) {
-    try {
-      val k = Class.forName(CLS)
-      val m = k.getMethod(name, *types)
-      m.invoke(if (java.lang.reflect.Modifier.isStatic(m.modifiers)) null else k.getField("INSTANCE").get(null), *args)
-    } catch (_: ClassNotFoundException) { /* lane A2 not merged yet */ } catch (_: NoSuchMethodException) { } catch (e: Throwable) { android.util.Log.w("MomAlarm", "extras hook $name failed: $e") }
+  private fun safe(f: () -> Unit) { try { f() } catch (e: Throwable) { android.util.Log.w("MomAlarm", "extras hook failed: $e") } }
+  fun onStage(c: Context, occId: String, stage: Int) = safe { ExtrasOutputs.onStage(c, occId, stage) }
+  fun onIdle(c: Context) = safe { ExtrasOutputs.onIdle(c) }
+  fun refresh(c: Context) = safe { ExtrasOutputs.refresh(c) }
+
+  /** After reminders change: surfaces refresh, and the global overlay / webhook adapters follow the reminders' own `present.overlay` / `webhook` fields. */
+  fun sync(c: Context, s: Store) = safe {
+    val live = s.entries.filter { it.st.sched?.enabled == true }.mapNotNull { it.live }
+    ExtrasBridge.call(c, "extras.overlay.set", JSONObject().put("on", live.any { it.getJSONObject("present").optBoolean("overlay") && Settings.canDrawOverlays(c) }))
+    val w = live.firstNotNullOfOrNull { it.optJSONObject("webhook") }
+    ExtrasBridge.call(c, "extras.webhook.set", JSONObject().put("url", w?.optString("url") ?: "").put("token", w?.takeIf { !it.isNull("token") }?.optString("token") ?: ""))
+    ExtrasOutputs.refresh(c)
   }
-  fun onStage(c: Context, occId: String, stage: Int) = call("onStage", arrayOf(Context::class.java, String::class.java, Int::class.javaPrimitiveType!!), c, occId, stage)
-  fun onIdle(c: Context) = call("onIdle", arrayOf(Context::class.java), c)
 }

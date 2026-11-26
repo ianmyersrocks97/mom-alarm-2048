@@ -33,7 +33,9 @@ object Bridge {
       val token = m.optString("token", null)
       val alarmOk = occ != null && Engine.tokens.valid(token, occ, board)
       fun rid(): String? = m.optString("rid").takeIf { it.matches(ID) }
-      reply(when (m.optString("type")) {
+      val type = m.optString("type")
+      if (type.startsWith("extras.")) return reply(data(id, com.mominc.alarm2048.extra.ExtrasBridge.call(c, type, m.optJSONObject("args") ?: JSONObject()))) // lane A2's narrow ops (it validates; unknown -> unknown_op)
+      reply(when (type) {
         // ---- board (token-bound) ----
         "context" -> ok(id, context(c, occ))
         "persist" -> if (!Engine.tokens.valid(token, occ, board)) err(id, "stale") else {

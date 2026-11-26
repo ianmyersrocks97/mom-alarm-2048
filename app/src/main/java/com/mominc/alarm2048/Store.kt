@@ -118,7 +118,7 @@ object Snap {
     val e = store.byOcc(lead?.id)
     val stage = lead?.let { if (Core.escalates(it.cfg)) Core.stageAt(it, now) + 1 else 1 }
     val next = store.entries.mapNotNull { it.st.sched?.takeIf { s -> s.enabled && s.nextDue > 0 }?.nextDue }.minOrNull()
-    return JSONObject().put("occId", lead?.id ?: JSONObject.NULL).put("rev", e?.def?.optInt("rev") ?: 0).put("stage", stage ?: JSONObject.NULL)
+    return JSONObject().put("occId", lead?.id ?: JSONObject.NULL).put("reminderId", e?.id ?: JSONObject.NULL).put("dueAt", lead?.due ?: JSONObject.NULL).put("rev", e?.def?.optInt("rev") ?: 0).put("stage", stage ?: JSONObject.NULL)
       .put("emotion", emotion(stage)).put("intensity", intensity(stage)).put("iconId", "stage${stage ?: 1}")
       .put("offAllowed", store.entries.none { Core.offUnlockAt(it.st) > now }).put("unlockAt", lead?.let { Core.offUnlockAt(e!!.st) }?.takeIf { it > 0 } ?: JSONObject.NULL)
       .put("nextDue", next ?: JSONObject.NULL).put("capabilities", caps).put("saveState", saveState)

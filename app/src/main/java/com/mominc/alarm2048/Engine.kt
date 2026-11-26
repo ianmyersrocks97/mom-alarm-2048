@@ -129,6 +129,7 @@ object Engine {
     }
     DirectBoot.write(c, s)
     cancelLegacy(c)
+    ExtrasHook.sync(c, s) // widget / tile / shortcuts / overlay / webhook follow the reminders
   }
 
   /** 0.3.0 scheduled with request codes 1 (due) and 2 (repeat) and no data URI; those alarms survive an in-place update, so drop them (the per-reminder identities above replace them). */
@@ -152,8 +153,6 @@ object Engine {
   }
 
   // ---- reminder CRUD (contract save/remove/setEnabled) ---------------------------------------------------------------
-  private fun comparable(d: JSONObject) = Rem.copy(d).apply { remove("rev"); remove("confirmed"); keys().asSequence().filter { it.startsWith("_") }.toList().forEach { remove(it) } }.toString()
-
   fun list(c: Context): JSONArray {
     val s = load(c)
     return JSONArray(s.entries.map { e ->
@@ -171,13 +170,7 @@ object Engine {
     val t = now()
     val s0 = load(c)
     val e0 = s0.find(def.getString("id"))
-    val inRev = def.getInt("rev")
-    val cf = def.optJSONObject("confirmed")
-    val review = cf != null && cf.optInt("rev", -1) == inRev // the review step covered the revision the editor sent
-    val changed = e0 == null || comparable(def) != comparable(e0.def)
-    val rev = if (e0 == null) inRev else if (changed) maxOf(e0.def.getInt("rev") + 1, inRev) else e0.def.getInt("rev")
-    def.put("rev", rev)
-    if (review) def.put("confirmed", JSONObject().put("rev", rev).put("at", cf!!.optLong("at").takeIf { it > 0 } ?: t))
+    Rem.rebase(e0?.def, def, t)
     // the change-time lock, exactly as 0.3.0: an escalating occurrence younger than T0+540 s refuses a new time
     val timeChanged = e0?.live != null && e0.live.getString("time") != def.getString("time")
     if (timeChanged) (Core.offUnlockAt(e0!!.st) - t).takeIf { it > 0 }?.let { return SaveRes.Locked(it) }
@@ -209,6 +202,7 @@ object Engine {
     txn(c, { _ -> out to Unit })
     if (e0 != null && e0.st.active && !ne.st.active) cancelCampaign(c, e0)
     arm(c)
+    if (confirmedNow) try { com.mominc.alarm2048.extra.ExtraShortcuts.showQuick(c) } catch (_: Throwable) {} // quick 10/30/60 shortcuts reappear once a profile is confirmed
     SaveRes.Ok(Rem.copy(ne.def))
   }
 

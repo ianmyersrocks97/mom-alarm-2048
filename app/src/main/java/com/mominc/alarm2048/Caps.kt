@@ -73,6 +73,8 @@ object Caps {
     for (k in listOf("widget", "tile", "watch", "bluetooth", "webhook")) r.put(k, cap("unsupported", "not_in_this_build"))
     r.put("update", if (Updates.phase == "error") cap("error", "last_check_or_download_failed") else cap("available", "phase=${Updates.phase}"))
     r.put("storage", cap("active", "app_private_and_saf"))
+    // lane A2's adapters report their own states (qr, nfc, motion, widget, tile, overlay, webhook, watch): they replace the generic probes above
+    try { com.mominc.alarm2048.extra.ExtrasCaps.states(c).forEach { (k, v) -> r.put(k, cap(v.first, v.second)) } } catch (_: Throwable) {}
     return r
   }
 

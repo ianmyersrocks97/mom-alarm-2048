@@ -121,6 +121,22 @@ object Rem {
 
   fun copy(d: JSONObject) = JSONObject(d.toString())
 
+  /** The record minus what a revision bump / confirmation / derived data must not count as an edit. */
+  fun comparable(d: JSONObject) = copy(d).apply { remove("rev"); remove("confirmed"); keys().asSequence().filter { it.startsWith("_") }.toList().forEach { remove(it) } }.toString()
+
+  /**
+   * Final rev + confirmation for an incoming record against the stored one. The settings UI sends `rev: old+1` with `confirmed: {rev: old+1}`: that rev is
+   * kept (never bumped twice) and `confirmed` is re-pointed at the final rev, so the reminder arms. An unchanged record never bumps.
+   */
+  fun rebase(old: JSONObject?, def: JSONObject, now: Long): JSONObject {
+    val inRev = def.getInt("rev"); val cf = def.optJSONObject("confirmed")
+    val review = cf != null && cf.optInt("rev", -1) == inRev
+    val rev = if (old == null) inRev else if (comparable(def) != comparable(old)) maxOf(old.getInt("rev") + 1, inRev) else old.getInt("rev")
+    def.put("rev", rev)
+    if (review) def.put("confirmed", JSONObject().put("rev", rev).put("at", cf!!.optLong("at").takeIf { it > 0 } ?: now))
+    return def
+  }
+
   /** Ordinary export: everything but credentials (webhook token) and derived fields. */
   fun forExport(d: JSONObject): JSONObject {
     val o = copy(d)

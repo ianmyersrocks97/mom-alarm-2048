@@ -304,4 +304,30 @@ class MultiTest {
     val a2 = t.issue("occ-a", "b-a")
     assertFalse(t.valid(a, "occ-a", "b-a")); assertTrue(t.valid(a2, "occ-a", "b-a")); assertTrue(t.valid(b, "occ-b", "b-b"))
   }
+
+  // ---- settings UI save protocol: rev old+1 with confirmed.rev == rev must arm, never double-bump ----
+  @Test fun uiSaveWithOldPlusOneRevAndConfirmationArmsWithoutDoubleBump() {
+    val old = def().also { it.put("confirmed", JSONObject().put("rev", 1).put("at", 5)) } // stored rev 1, armed
+    val edit = Rem.copy(old).put("title", "Dishes").put("rev", 2).put("confirmed", JSONObject().put("rev", 2).put("at", 99))
+    val out = Rem.rebase(old, edit, 1000)
+    assertEquals(2, out.getInt("rev")); assertEquals(2, out.getJSONObject("confirmed").getInt("rev")); assertTrue(Rem.confirmed(out))
+    assertEquals(99L, out.getJSONObject("confirmed").getLong("at"))
+  }
+  @Test fun uiSaveWithoutConfirmationLeavesTheEditUnarmed() {
+    val old = def()
+    val edit = Rem.copy(old).put("torch", "pulse").put("rev", 2).put("confirmed", old.get("confirmed"))
+    val out = Rem.rebase(old, edit, 1000)
+    assertEquals(2, out.getInt("rev")); assertFalse(Rem.confirmed(out)) // confirmed.rev 1 != rev 2: the intrusive change is not armed
+  }
+  @Test fun confirmingAnUnchangedDraftKeepsTheStoredRevAndArms() {
+    val draft = def().also { it.put("rev", 3); it.put("confirmed", JSONObject().put("rev", 2).put("at", 1)) } // stored: rev 3, confirmation stale
+    val confirm = Rem.copy(draft).put("rev", 4).put("confirmed", JSONObject().put("rev", 4).put("at", 7)) // UI re-confirms with old+1, same content
+    val out = Rem.rebase(draft, confirm, 1000)
+    assertEquals(3, out.getInt("rev")); assertEquals(3, out.getJSONObject("confirmed").getInt("rev")); assertTrue(Rem.confirmed(out))
+  }
+  @Test fun newReminderKeepsTheEditorsRevAndStampsMissingTime() {
+    val d = def().put("rev", 1).put("confirmed", JSONObject().put("rev", 1).put("at", 0))
+    val out = Rem.rebase(null, d, 4242)
+    assertEquals(1, out.getInt("rev")); assertEquals(4242L, out.getJSONObject("confirmed").getLong("at"))
+  }
 }
