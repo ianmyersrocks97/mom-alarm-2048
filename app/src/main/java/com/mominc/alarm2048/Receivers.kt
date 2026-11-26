@@ -5,8 +5,15 @@ import android.content.Context
 import android.content.Intent
 
 /** Next-due clock alarms, escalation steps, dismissal records and the Direct Boot twin. Idempotent: Core ignores stale revisions/generations. directBootAware: only DIRECT touches device-protected data before unlock. */
+/** Runs [f] off the main thread under goAsync, so a slow disk (first boot, cold storage) cannot ANR the broadcast; Engine's one lock keeps transitions ordered. */
+private fun BroadcastReceiver.async(f: () -> Unit) {
+  val pr = goAsync()
+  Thread { try { f() } catch (e: Throwable) { android.util.Log.w("MomAlarm", "receiver failed: $e") } finally { pr.finish() } }.start()
+}
+
 class AlarmReceiver : BroadcastReceiver() {
-  override fun onReceive(c: Context, i: Intent) {
+  override fun onReceive(c: Context, i: Intent) = async { handle(c, i) }
+  private fun handle(c: Context, i: Intent) {
     if (i.action == DirectBoot.ACTION) return DirectBoot.onFire(c, i)
     if (!DirectBoot.unlocked(c)) return // the credential-protected store is not readable yet
     val rem = i.getStringExtra(Engine.EXTRA_REM) ?: Engine.LEGACY_REM // alarms scheduled by 0.3.0 carry no reminder id
@@ -24,7 +31,8 @@ class AlarmReceiver : BroadcastReceiver() {
  * BOOT_COMPLETED arrives after the first unlock and resumes the real schedules. Boot restores schedules and notices; it never starts audio itself.
  */
 class BootReceiver : BroadcastReceiver() {
-  override fun onReceive(c: Context, i: Intent) {
+  override fun onReceive(c: Context, i: Intent) = async { handle(c, i) }
+  private fun handle(c: Context, i: Intent) {
     android.util.Log.i("MomAlarm", "boot receiver ${i.action} unlocked=${DirectBoot.unlocked(c)}")
     when (i.action) {
       Intent.ACTION_LOCKED_BOOT_COMPLETED -> DirectBoot.onLockedBoot(c)

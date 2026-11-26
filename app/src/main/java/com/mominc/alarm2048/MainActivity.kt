@@ -67,7 +67,12 @@ class AlarmActivity : Activity(), Host {
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
     val loader = WebViewAssetLoader.Builder().setDomain("appassets.androidplatform.net")
-      .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this)).build()
+      .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+      // the shared UI asks for the site's stage art (/apps/alarm/stages/stageN.webp); the APK carries the same four faces as bundled PNGs
+      .addPathHandler("/apps/alarm/stages/", WebViewAssetLoader.PathHandler { p ->
+        val n = Regex("stage([1-4])[.]webp").matchEntire(p)?.groupValues?.get(1) ?: return@PathHandler null
+        try { WebResourceResponse("image/png", null, assets.open("web/stage/stage$n.png")) } catch (_: Exception) { null }
+      }).build()
     if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true) // debug builds only
     web = WebView(this).apply {
       settings.javaScriptEnabled = true
