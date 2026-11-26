@@ -12,21 +12,20 @@ object Cfg {
   const val WIN_VALUE = 2048
   const val MAX_VISIBLE = 3
   const val BOARD_SCHEMA = "goon-tier-v1"
-  /** Escalation stages, seconds after the occurrence goes ACTIVE; after the last one the cadence is [FOLLOW_MS]. */
-  val STAGES_S = longArrayOf(0, 30, 90, 180, 300)
+  /** Escalation stages in seconds from the due time T0 (NOT from when the alarm happened to be delivered); after the last one the cadence is [FOLLOW_MS]. */
+  val STAGES_S = longArrayOf(0, 300, 480, 540)
   const val FOLLOW_MS = 30_000L
-  const val TANDEM_MS = 3_000L // companion notice after the main notice of a stage
-  const val ENGAGE_MS = 60_000L // after acknowledgement (or board activity) follow-ups wait this long
-  const val RING_MAX_MS = 300_000L // first ring session safety stop; the notices keep going
-  const val RING_FOLLOW_MS = 60_000L // ring session length when a follow-up re-rings after an acknowledgement
+  /** Settings -> Turn off alarm is refused while an escalating occurrence is younger than this (T0 + 540 s == the stage 4 deadline). */
+  const val OFF_LOCK_MS = 540_000L
+  const val EMERGENCY_HOLD_MS = 2_500L // the UI asks for ~3 s; native refuses anything clearly shorter
+  const val RING_MAX_MS = 20_000L // safety bound for ONE play of the chosen sound (the clips are 5.6-7.4 s, played once, never looped)
   const val LATE_FIRE_MS = 2 * 3_600_000L // a due time missed by more than this (device off) is recorded MISSED, never rung
   const val MAX_DELIVERIES = 24
-  /** Intensity caps how far escalation goes: 1 = through the 90 s stage, 2 = through the 300 s plateau, 3 = keeps the ~30 s cadence. */
-  val INTENSITY_LAST_SLOT = mapOf(1 to 2, 2 to 4, 3 to Int.MAX_VALUE)
+  const val LABEL_MAX = 500 // the saved reminder text; only the notification preview is shorter ([Copy.PREVIEW])
   /** Stable sound ids == res/raw names. No default: the picker never preselects. */
   val SOUNDS = linkedMapOf("adhd_air_horn" to "Air Horn", "adhd_train_horn" to "Train Horn", "adhd_industrial_buzzer" to "Industrial Buzzer", "adhd_crash_alarm" to "Crash Alarm")
   const val FALLBACK_SOUND = "adhd_air_horn"
-  const val LONG_NAME = "ADHD — Alarm for the Distracted, Hungry & Disorganized"
+  const val LONG_NAME = "MOM's: 2048 Reminder"
 
   /** Offset of escalation slot [n] from activation. */
   fun offsetMs(n: Int): Long = if (n < STAGES_S.size) STAGES_S[n] * 1000 else STAGES_S.last() * 1000 + (n - STAGES_S.size + 1) * FOLLOW_MS
@@ -42,7 +41,11 @@ object Cfg {
 enum class OccState { PENDING, ACTIVE, COMPLETED, CANCELLED, MISSED }
 enum class AlertState { READY, ALERTING, ACKNOWLEDGED, SILENCED }
 
-/** What the user explicitly chose. [sound] == null only for a schedule migrated from 0.1.0 (notification-only, never rung). */
+/**
+ * What the user explicitly chose. [sound] == null only for a schedule migrated from 0.1.0 (notification-only, never rung).
+ * [followUps] is the per-reminder escalation opt-in (see [Core.escalates]); [task] is the reminder text; [intensity] and [tandem] are
+ * kept for stored-state compatibility only (0.3.0 always escalates to stage 4 and posts no companion notice).
+ */
 data class Config(
   val sound: String?, val intensity: Int, val followUps: Boolean, val vibrate: Boolean, val tandem: Boolean, val fullScreen: Boolean, val task: String?,
 ) {
@@ -53,10 +56,13 @@ data class Config(
 }
 
 data class Confirmation(val cfgRev: Int, val at: Long, val summary: String)
-/** [rev] kills old alarm intents (bumped on clock changes too); [cfgRev] only moves when the user confirms a new configuration. */
+/**
+ * One reminder. [rev] kills old alarm intents (bumped on clock changes and Settings-off too); [cfgRev] only moves when the user confirms a new
+ * configuration; [enabled] is false after Settings -> Turn off alarm (text/history stay, nothing is scheduled).
+ */
 data class Schedule(
   val id: String, val hour: Int, val minute: Int, val rev: Int, val nextDue: Long, val armed: Boolean,
-  val recur: String, val cfg: Config, val cfgRev: Int, val conf: Confirmation?,
+  val recur: String, val cfg: Config, val cfgRev: Int, val conf: Confirmation?, val enabled: Boolean = true,
 )
 /** One due time. [cfg] is the configuration confirmed when it fired; later edits never change a running occurrence. */
 data class Occurrence(
@@ -82,7 +88,7 @@ data class State(
   fun toJson(): String = JSONObject().apply {
     put("v", 2)
     sched?.let { put("sched", JSONObject().put("id", it.id).put("h", it.hour).put("m", it.minute).put("rev", it.rev).put("due", it.nextDue).put("armed", it.armed)
-      .put("recur", it.recur).put("cfg", cfgJson(it.cfg)).put("cfgRev", it.cfgRev)
+      .put("recur", it.recur).put("cfg", cfgJson(it.cfg)).put("cfgRev", it.cfgRev).put("en", it.enabled)
       .put("conf", it.conf?.let { c -> JSONObject().put("rev", c.cfgRev).put("at", c.at).put("sum", c.summary) } ?: JSONObject.NULL)) }
     occ?.let { put("occ", JSONObject().put("id", it.id).put("due", it.due).put("rev", it.rev).put("state", it.state.name).put("act", it.activatedAt).put("done", it.completedAt)
       .put("cfg", cfgJson(it.cfg)).put("puz", it.puzzleSolved).put("why", it.reason)) }
@@ -109,7 +115,7 @@ data class State(
         val s = j.optJSONObject("sched")?.let {
           Schedule(it.getString("id"), it.getInt("h"), it.getInt("m"), it.getInt("rev"), it.getLong("due"), it.getBoolean("armed"),
             it.optString("recur", "daily"), cfgOf(it.optJSONObject("cfg")), it.optInt("cfgRev", 0),
-            it.optJSONObject("conf")?.let { c -> Confirmation(c.getInt("rev"), c.getLong("at"), c.getString("sum")) })
+            it.optJSONObject("conf")?.let { c -> Confirmation(c.getInt("rev"), c.getLong("at"), c.getString("sum")) }, it.optBoolean("en", true))
         }
         val o = j.optJSONObject("occ")?.let {
           val st = it.getString("state").let { n -> if (n == "SCHEDULED") "PENDING" else n }
@@ -152,34 +158,65 @@ sealed class Applied {
   object BadSound : Applied()
 }
 
-enum class Kind { MAIN, TANDEM }
-
-/** What the Android layer must do after a pure transition. [post] == null means "defer": nothing to show, look again at [nextAt]. */
+/** What the Android layer must do after a pure transition. [post] == false means "defer": nothing to show, look again at [nextAt]. */
 data class Post(
-  val state: State, val notifId: Int, val cancelIds: List<Int>, val visibleCount: Int, val nextAt: Long, val stage: Int, val kind: Kind,
-  val ringMs: Long, val tandemAt: Long, val post: Boolean = true,
+  val state: State, val notifId: Int, val cancelIds: List<Int>, val visibleCount: Int, val nextAt: Long, val stage: Int,
+  val ringMs: Long, val post: Boolean = true,
 )
 
-/** PUZZLE = real 2048 merge on a task-labelled alarm: occurrence stays ACTIVE until an explicit "Task done". */
-enum class Solve { OK, PUZZLE, ALREADY, REJECTED }
+enum class Solve { OK, ALREADY, REJECTED }
 
+/** Settings -> Turn off alarm: refused inside the state transition while an escalating occurrence is younger than [Cfg.OFF_LOCK_MS]. */
+sealed class Off {
+  data class Ok(val state: State) : Off()
+  data class Locked(val remainingMs: Long) : Off()
+  object NoReminder : Off()
+}
+
+/** Reminder wording. Plain text only (never HTML); the label is normalized, and only the notification preview is truncated. */
 object Copy {
-  fun title(stage: Int, puzzleSolved: Boolean) = when {
-    puzzleSolved -> "MOM has not received the paperwork"
-    stage <= 0 -> "MOM Inc. needs you awake"
-    stage == 1 -> "Still waiting for your check-off"
-    stage == 2 -> "That was quick. Confirm you're actually done"
-    else -> "MOM has not received the paperwork"
+  const val TITLE = "MOM's: 2048 Reminder"
+  const val FALLBACK = "Your reminder"
+  const val PREVIEW = 80 // code points
+  const val PUBLIC = "A reminder is waiting." // lock-screen version when the person hides sensitive content
+  private val WS = Regex("[\\s\\p{Z}\\p{Cc}]+")
+
+  fun label(raw: String?): String = raw.orEmpty().replace(WS, " ").trim().ifEmpty { FALLBACK }
+  fun preview(raw: String?): String {
+    val l = label(raw)
+    return if (l.codePointCount(0, l.length) <= PREVIEW) l else l.substring(0, l.offsetByCodePoints(0, PREVIEW - 1)).trimEnd() + "…"
   }
-  fun text(stage: Int, task: String?, puzzleSolved: Boolean) = when {
-    puzzleSolved -> "Puzzle done. Open ADHD and tap Task done${task?.let { ": $it" } ?: ""}."
-    task != null -> "$task. Merge a 2048 tile, then check it off."
-    else -> "Merge a 2048 tile to serve the capitalist empire."
+  /** [stage] is 0-based: 0..3 == the four faces. */
+  fun text(stage: Int, raw: String?): String = preview(raw).let { l ->
+    when (stage) {
+      0 -> "Reminder: “$l”."
+      1 -> "Still waiting: “$l”."
+      2 -> "Did you forget about “$l”?"
+      else -> "Still pending: “$l”. Finish the game or open Settings to turn this alarm off."
+    }
   }
-  fun companion(stage: Int) = "Second notice for stage ${stage + 1}: still ringing in ADHD."
+}
+
+/** The 2048 board as persisted by the web layer (`{"schema":"goon-tier-v1","board":[[tier..]x4]x4}`; tier 12 == 2048). Native re-derives win/loss from it. */
+object Board2048 {
+  fun parse(snapshot: String?): List<List<Int>>? = try {
+    val b = JSONObject(snapshot ?: return null).getJSONArray("board")
+    if (b.length() != 4) null else (0 until 4).map { r -> b.getJSONArray(r).let { row -> if (row.length() != 4) return null else (0 until 4).map { row.getInt(it) } } }
+  } catch (e: Exception) { null }
+
+  /** A move exists iff some cell is empty or two equal tiles touch horizontally OR vertically. */
+  fun hasLegalMove(g: List<List<Int>>) =
+    g.any { r -> r.any { it == 0 } } || (0 until 4).any { r -> (0 until 4).any { c -> (c < 3 && g[r][c] == g[r][c + 1]) || (r < 3 && g[r][c] == g[r + 1][c]) } }
+
+  /** A genuine loss: the board is full AND no legal move remains in any direction. A malformed/missing snapshot is never a loss. */
+  fun isLoss(snapshot: String?) = parse(snapshot)?.let { g -> g.all { r -> r.none { it == 0 } } && !hasLegalMove(g) } == true
+  fun hasWin(snapshot: String?) = parse(snapshot)?.any { r -> r.any { it >= Cfg.WIN_TIER } } == true
 }
 
 object Core {
+  /** Escalation is opt-in per reminder: the "Repeated follow-ups" choice in the Arm-this-alarm flow, with a chosen sound (0.1.0 migrations have none). */
+  fun escalates(c: Config) = c.followUps && c.sound != null
+
   /** Next daily wall-clock occurrence strictly after [now] in [zone] (DST gaps shift forward, overlaps pick the first). */
   fun nextDue(now: Long, hour: Int, minute: Int, zone: ZoneId): Long {
     val day = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
@@ -190,33 +227,32 @@ object Core {
   fun summary(d: Draft): String {
     val c = d.cfg
     fun onOff(b: Boolean) = if (b) "ON" else "off"
-    val reach = when (c.intensity) { 1 -> "through the 90 s stage"; 2 -> "through the 300 s plateau"; else -> "keeps going every ~30 s" }
     return buildString {
       append("Time: %02d:%02d, repeats daily (device time)\n".format(d.hour, d.minute))
+      append("Reminder text: ${c.task ?: "none (shows as \"${Copy.FALLBACK}\")"}\n")
       append("Sound: ${Cfg.SOUNDS[c.sound] ?: "none"}\n")
-      append("Task: ${c.task ?: "none (a 2048 merge completes it)"}\n")
-      append("Repeated follow-ups: ${onOff(c.followUps)}${if (c.followUps) " (intensity ${c.intensity}: $reach)" else ""}\n")
-      append("Companion notice: ${onOff(c.tandem)}\n")
+      append(if (c.followUps) "Escalating alerts: ON. Alerts at 0:00, 5:00, 8:00 and 9:00 after the due time, then every 30 s until you finish a game of 2048 (win or lose). Turn off alarm stays locked for the first 9:00; Emergency stop (hold ~3 s) always works.\n"
+        else "Escalating alerts: off (one notice only)\n")
       append("Vibration: ${onOff(c.vibrate)}\n")
       append("Full-screen alarm: ${onOff(c.fullScreen)}")
     }
   }
 
   /**
-   * Commit a draft. An unchanged draft is a no-op. Any change to time, sound, intensity, follow-ups, vibration, tandem, full-screen or task
-   * needs [confirmedAt] (the "Arm this alarm" tap); the confirmation is saved with the new config revision. Changing the time/config only
-   * affects FUTURE scheduling; an active occurrence is never touched. Bumping rev kills the old alarm intent.
+   * Commit a draft. An unchanged draft of an enabled reminder is a no-op. Any change to time, sound, follow-ups, vibration, full-screen or the
+   * text needs [confirmedAt] (the "Arm this alarm" tap); it is saved with the new config revision and re-enables a reminder turned off in
+   * Settings. Changing the time/config only affects FUTURE scheduling; an active occurrence is never touched. Bumping rev kills the old alarm intent.
    */
   fun apply(s: State, d: Draft, confirmedAt: Long?, now: Long, zone: ZoneId): Applied {
     require(d.hour in 0..23 && d.minute in 0..59)
     val old = s.sched
-    if (old != null && old.hour == d.hour && old.minute == d.minute && old.cfg == d.cfg && old.conf != null) return Applied.Ok(s, false)
+    if (old != null && old.enabled && old.hour == d.hour && old.minute == d.minute && old.cfg == d.cfg && old.conf != null) return Applied.Ok(s, false)
     if (d.cfg.sound !in Cfg.SOUNDS || d.cfg.intensity !in 1..3) return Applied.BadSound
     if (confirmedAt == null) return Applied.NeedsConfirm
-    val c = d.cfg.copy(task = d.cfg.task?.trim()?.take(60)?.ifEmpty { null })
+    val c = d.cfg.copy(task = d.cfg.task?.trim()?.take(Cfg.LABEL_MAX)?.ifEmpty { null })
     val cfgRev = (old?.cfgRev ?: 0) + 1
     val sched = Schedule(old?.id ?: "daily", d.hour, d.minute, (old?.rev ?: 0) + 1, nextDue(now, d.hour, d.minute, zone), old?.armed ?: false,
-      "daily", c, cfgRev, Confirmation(cfgRev, confirmedAt, summary(d.copy(cfg = c))))
+      "daily", c, cfgRev, Confirmation(cfgRev, confirmedAt, summary(d.copy(cfg = c))), true)
     return Applied.Ok(s.copy(sched = sched), true)
   }
 
@@ -229,29 +265,31 @@ object Core {
   }
 
   /**
-   * Boot / package update / restart: a due time missed while we could not run fires once if it is recent, otherwise it is only recorded MISSED
-   * (never rung hours late). A running campaign restarts its notices under a NEW generation and with NO audio: boot never starts sound blindly.
+   * Boot / package update / restart: a due time missed while we could not run fires once if it is recent (keeping ITS due time, so the first
+   * alert is the CURRENT stage, not a replay), otherwise it is only recorded MISSED. A running campaign restarts its chain under a NEW
+   * generation with NO audio (boot never starts sound blindly) and may post ONE alert for the current stage (reboot clears the tray).
    */
   fun resume(s0: State, now: Long, zone: ZoneId): State {
     var s = reconcile(s0, now, zone)
     val sc = s.sched ?: return s
+    if (!sc.enabled) return s
     if (missed(s0, now)) {
       val due = s0.sched!!.nextDue
       s = if (now - due > Cfg.LATE_FIRE_MS) {
         if (s.active) s else s.copy(occ = Occurrence("occ-$due", due, sc.rev, OccState.MISSED, now, 0, sc.cfg, false, "MISSED_WHILE_OFF"))
-      } else onDaily(s.copy(sched = sc.copy(nextDue = now)), sc.rev, now, now, zone) ?: s
+      } else onDaily(s.copy(sched = sc.copy(nextDue = due)), sc.rev, due, now, zone) ?: s
     }
     if (!s.active || s.ses.state == AlertState.SILENCED) return s
-    return s.copy(ses = s.ses.copy(generation = s.ses.generation + 1, state = AlertState.READY, nextAt = now, soundOn = false, ackAt = 0))
+    return s.copy(ses = s.ses.copy(generation = s.ses.generation + 1, state = AlertState.READY, nextAt = now, soundOn = false, ackAt = 0, slot = -1))
   }
 
   /** True when the stored due time passed while we could not run (powered off / force stopped); the engine fires it once. */
-  fun missed(s: State, now: Long) = s.sched?.let { it.nextDue <= now } == true
+  fun missed(s: State, now: Long) = s.sched?.let { it.enabled && it.nextDue <= now } == true
 
-  /** Daily alarm fired. Null = stale callback, ignore. Coalesces into an already-active occurrence. */
+  /** Daily alarm fired. Null = stale callback or reminder turned off, ignore. Coalesces into an already-active occurrence. */
   fun onDaily(s: State, rev: Int, due: Long, now: Long, zone: ZoneId): State? {
     val sc = s.sched ?: return null
-    if (rev != sc.rev || due != sc.nextDue) return null
+    if (!sc.enabled || rev != sc.rev || due != sc.nextDue) return null
     val next = nextDue(maxOf(now, due), sc.hour, sc.minute, zone)
     val moved = s.copy(sched = sc.copy(nextDue = next))
     if (s.active) return moved
@@ -264,10 +302,10 @@ object Core {
     )
   }
 
-  /** A stale-proof gate every delayed callback goes through: current occurrence, active, current generation, not silenced. */
+  /** A stale-proof gate every delayed callback goes through: reminder enabled, current occurrence, active, current generation, not silenced. */
   private fun live(s: State, occId: String, gen: Int): Occurrence? {
     val o = s.occ ?: return null
-    if (o.state != OccState.ACTIVE || o.id != occId || s.ses.occId != occId || gen != s.ses.generation || s.ses.state == AlertState.SILENCED) return null
+    if (s.sched?.enabled == false || o.state != OccState.ACTIVE || o.id != occId || s.ses.occId != occId || gen != s.ses.generation || s.ses.state == AlertState.SILENCED) return null
     return o
   }
 
@@ -276,64 +314,74 @@ object Core {
     return all.takeLast(Cfg.MAX_VISIBLE) to all.dropLast(Cfg.MAX_VISIBLE)
   }
 
+  /** 0-based stage (0..3 == the four faces) of an occurrence at [now]. Measured from T0 = its due time, so a late delivery never extends or resets it. */
+  fun stageAt(o: Occurrence, now: Long) = Cfg.stageOf(Cfg.slotAt(maxOf(0, now - o.due)))
+
+  /** The occurrence that drives the app-wide logo: highest unresolved stage; ties go to the earliest due. A non-escalating reminder stays on stage 1. */
+  fun leader(occs: List<Occurrence?>, now: Long): Occurrence? =
+    occs.filterNotNull().filter { it.state == OccState.ACTIVE }.minWithOrNull(compareBy({ -shownStage(it, now) }, { it.due }))
+  private fun shownStage(o: Occurrence, now: Long) = if (escalates(o.cfg)) stageAt(o, now) else 0
+  /** App-wide logo stage (0-based); stage 1 (0) when nothing is active. The stage resets only when the occurrence is dismissed or a new one starts. */
+  fun appStage(occs: List<Occurrence?>, now: Long): Int = leader(occs, now)?.let { shownStage(it, now) } ?: 0
+
   /**
-   * One escalation step. Null = stale / finished / capped. A Post with post=false means "inside the engagement window, look again at nextAt".
-   * Slot and stage come from the time since activation, so a late callback never replays missed stages.
+   * One escalation step. Null = stale / finished. A Post with post=false means "this slot was already alerted, look again at nextAt".
+   * Slot and stage come from the time since T0, so a late callback skips ahead and posts ONE alert at the current stage (no catch-up burst),
+   * and a duplicate callback for the same slot posts nothing.
    */
   fun onRepeat(s: State, occId: String, gen: Int, now: Long, ring: Boolean = true): Post? {
     val o = live(s, occId, gen) ?: return null
     val ses = s.ses
-    val slot = Cfg.slotAt(maxOf(0, now - o.activatedAt))
-    if (!o.cfg.followUps && ses.attempts > 0) return null
-    if (slot > (Cfg.INTENSITY_LAST_SLOT[o.cfg.intensity] ?: Int.MAX_VALUE)) return null
-    if (ses.state == AlertState.ACKNOWLEDGED && now < ses.ackAt + Cfg.ENGAGE_MS) {
-      return Post(s, 0, emptyList(), ses.posted.size, ses.ackAt + Cfg.ENGAGE_MS, Cfg.stageOf(slot), Kind.MAIN, 0, 0, post = false)
-    }
+    val slot = Cfg.slotAt(maxOf(0, now - o.due))
+    val esc = escalates(o.cfg)
+    if (!esc && ses.attempts > 0) return null
     val stage = Cfg.stageOf(slot)
+    val next = if (esc) o.due + Cfg.offsetMs(slot + 1) else 0L
+    if (ses.attempts > 0 && slot <= ses.slot) return Post(s, 0, emptyList(), ses.posted.size, next, stage, 0, post = false)
     val n = ses.attempts + 1
     val id = 1000 + n
     val (keep, drop) = trimmed(ses, id)
-    val more = o.cfg.followUps && slot + 1 <= (Cfg.INTENSITY_LAST_SLOT[o.cfg.intensity] ?: Int.MAX_VALUE)
-    val next = if (more) o.activatedAt + Cfg.offsetMs(slot + 1) else 0L
-    val reRing = ring && o.cfg.sound != null && !ses.soundOn && (ses.attempts == 0 || ses.ackAt > 0)
-    val ringMs = if (!reRing) 0 else if (ses.ackAt > 0) Cfg.RING_FOLLOW_MS else Cfg.RING_MAX_MS
-    val tandem = o.cfg.tandem && stage > ses.tandemStage
-    val ns = ses.copy(state = AlertState.ALERTING, slot = slot, attempts = n, lastAt = now, nextAt = next, posted = keep, soundOn = ses.soundOn || reRing,
-      tandemStage = if (tandem) stage else ses.tandemStage)
+    val reRing = ring && o.cfg.sound != null // every alert plays the chosen sound ONCE; the service replaces (never overlaps) a previous play
+    val ns = ses.copy(state = AlertState.ALERTING, slot = slot, attempts = n, lastAt = now, nextAt = next, posted = keep, soundOn = reRing)
     val d = Delivery(id, occId, now, stage, "MAIN", "PENDING", 0)
-    return Post(s.copy(ses = ns, deliveries = (s.deliveries + d).takeLast(Cfg.MAX_DELIVERIES)), id, drop, keep.size, next, stage, Kind.MAIN, ringMs, if (tandem) now + Cfg.TANDEM_MS else 0)
+    return Post(s.copy(ses = ns, deliveries = (s.deliveries + d).takeLast(Cfg.MAX_DELIVERIES)), id, drop, keep.size, next, stage, if (reRing) Cfg.RING_MAX_MS else 0)
   }
 
-  /** The companion notice about [Cfg.TANDEM_MS] after a stage's main notice. At most one per stage; never starts a second sound. */
-  fun onTandem(s: State, occId: String, gen: Int, stage: Int, now: Long): Post? {
-    val o = live(s, occId, gen) ?: return null
-    val ses = s.ses
-    if (!o.cfg.tandem || stage != ses.tandemStage || ses.state == AlertState.ACKNOWLEDGED && now < ses.ackAt + Cfg.ENGAGE_MS) return null
-    if (s.deliveries.any { it.kind == "TANDEM" && it.occId == occId && it.stage == stage }) return null // one companion per stage
-    val n = ses.attempts + 1
-    val id = 1000 + n
-    val (keep, drop) = trimmed(ses, id)
-    val d = Delivery(id, occId, now, stage, "TANDEM", "PENDING", 0)
-    return Post(s.copy(ses = ses.copy(attempts = n, posted = keep), deliveries = (s.deliveries + d).takeLast(Cfg.MAX_DELIVERIES)), id, drop, keep.size, ses.nextAt, stage, Kind.TANDEM, 0, 0)
-  }
-
-  /** The user's own eyes on the challenge (notification tap / board opened). Silences the sound and opens the engagement window. NEVER completes. */
+  /** The user's own eyes on the app (notification tap / board opened). Silences the current sound only: the escalation clock and deadlines are untouched. NEVER completes. */
   fun ack(s: State, occId: String, now: Long): State {
     val o = s.occ ?: return s
     if (o.state != OccState.ACTIVE || o.id != occId || s.ses.occId != occId || s.ses.state == AlertState.SILENCED) return s
     if (s.ses.state == AlertState.ACKNOWLEDGED) return s
-    return s.copy(ses = s.ses.copy(state = AlertState.ACKNOWLEDGED, ackAt = now, soundOn = false, nextAt = maxOf(s.ses.nextAt, now + Cfg.ENGAGE_MS)))
+    return s.copy(ses = s.ses.copy(state = AlertState.ACKNOWLEDGED, ackAt = now, soundOn = false))
   }
 
-  /** The user's own Stop. Ends the campaign for good: CANCELLED / SILENCED, incomplete, never restarted. Future recurring occurrences are kept. */
-  fun stop(s: State, occId: String): State {
+  /** Emergency stop (the UI asks for a ~3 s hold). Ends THIS occurrence as "emergency" at any stage; the reminder stays enabled and tomorrow is kept. */
+  fun emergency(s: State, occId: String): State {
     val o = s.occ ?: return s
     if (o.state != OccState.ACTIVE || o.id != occId) return s
-    return s.copy(occ = o.copy(state = OccState.CANCELLED, reason = "STOPPED"), board = null,
-      ses = s.ses.copy(state = AlertState.SILENCED, generation = s.ses.generation + 1, posted = emptyList(), soundOn = false, nextAt = 0))
+    return close(s, o.copy(state = OccState.CANCELLED, reason = "EMERGENCY"), AlertState.SILENCED)
   }
 
-  /** The ring session ended on its own (safety stop / playback failure). Notices continue. */
+  /**
+   * Settings -> Turn off alarm. While an escalating occurrence is active and younger than 540 s from ITS due time (not from delivery) this is
+   * [Off.Locked]. Otherwise the reminder is disabled (revision bumped so queued alarms die), any active occurrence ends as SETTINGS_OFF, and the
+   * text/history stay. With no active occurrence this is ordinary management.
+   */
+  fun turnOff(s: State, now: Long): Off {
+    val sc = s.sched ?: return Off.NoReminder
+    val o = s.occ?.takeIf { it.state == OccState.ACTIVE }
+    if (o != null && escalates(o.cfg)) {
+      val left = o.due + Cfg.OFF_LOCK_MS - now
+      if (left > 0) return Off.Locked(left)
+    }
+    val off = s.copy(sched = sc.copy(enabled = false, rev = sc.rev + 1))
+    return Off.Ok(if (o != null) close(off, o.copy(state = OccState.CANCELLED, reason = "SETTINGS_OFF"), AlertState.SILENCED) else off)
+  }
+
+  /** When Turn off unlocks for the active occurrence (epoch ms), or 0 when nothing is locked. */
+  fun offUnlockAt(s: State): Long = s.occ?.takeIf { it.state == OccState.ACTIVE && escalates(it.cfg) }?.let { it.due + Cfg.OFF_LOCK_MS } ?: 0L
+
+  /** The ring session ended on its own (finished / safety stop / playback failure). */
   fun ringEnded(s: State, occId: String, gen: Int) = if (s.ses.occId == occId && s.ses.generation == gen) s.copy(ses = s.ses.copy(soundOn = false)) else s
 
   /** `deleteIntent`: the user swiped a notice away. Recorded only; the occurrence stays ACTIVE and incomplete. */
@@ -346,45 +394,34 @@ object Core {
   fun deliveryResult(s: State, id: Int, result: String) = s.copy(deliveries = s.deliveries.map { if (it.id == id) it.copy(result = result) else it })
 
   /**
-   * A genuine 2048 merge on this occurrence's current board. Without a task label it completes the occurrence. With one it only records
-   * the puzzle (PUZZLE): the separate real-world claim needs [taskDone]. Free-play wins never get here (no occurrence).
+   * A legitimate win on this occurrence's current board (token + occurrence + board id, and the persisted snapshot really holds a 2048 tile)
+   * dismisses the occurrence at any stage. Free-play wins never get here (no occurrence). Nothing else needs a 2048 tile.
    */
   fun solve(s: State, occId: String, boardId: String, tier: Int, now: Long): Pair<Solve, State> {
     val o = s.occ ?: return Solve.REJECTED to s
     if (o.id != occId) return Solve.REJECTED to s
     if (o.state == OccState.COMPLETED) return Solve.ALREADY to s
     if (o.state != OccState.ACTIVE || tier < Cfg.WIN_TIER) return Solve.REJECTED to s
-    if (o.puzzleSolved) return Solve.PUZZLE to s
-    if (s.board?.id != boardId) return Solve.REJECTED to s
-    if (o.cfg.task != null) {
-      val a = ack(s, occId, now)
-      return Solve.PUZZLE to a.copy(occ = o.copy(puzzleSolved = true), ses = a.ses.copy(ackAt = now))
-    }
-    return Solve.OK to finish(s, o.copy(state = OccState.COMPLETED, completedAt = now, puzzleSolved = true, reason = "PUZZLE"))
+    if (s.board?.id != boardId || !Board2048.hasWin(s.board.snapshot)) return Solve.REJECTED to s
+    return Solve.OK to close(s, o.copy(state = OccState.COMPLETED, completedAt = now, reason = "WIN"))
   }
 
-  /** Explicit "Task done": only after the puzzle, only when the alarm has a task label. */
-  fun taskDone(s: State, occId: String, now: Long): Pair<Solve, State> {
-    val o = s.occ ?: return Solve.REJECTED to s
-    if (o.id != occId) return Solve.REJECTED to s
-    if (o.state == OccState.COMPLETED) return Solve.ALREADY to s
-    if (o.state != OccState.ACTIVE || o.cfg.task == null || !o.puzzleSolved) return Solve.REJECTED to s
-    return Solve.OK to finish(s, o.copy(state = OccState.COMPLETED, completedAt = now, reason = "TASK_DONE"))
-  }
-
-  private fun finish(s: State, o: Occurrence) = s.copy(occ = o, board = null,
-    ses = s.ses.copy(state = AlertState.ACKNOWLEDGED, generation = s.ses.generation + 1, posted = emptyList(), soundOn = false, nextAt = 0))
-
-  /** Losing starts a fresh board for the SAME occurrence; the alarm stays active. */
-  fun lose(s: State, occId: String, boardId: String): State {
+  /**
+   * A genuine loss on this occurrence's current board (full AND no legal move horizontally or vertically, re-derived from the persisted
+   * snapshot) dismisses the occurrence at any stage. Anything else (a board that can still move, a stale board id) changes nothing.
+   */
+  fun lose(s: State, occId: String, boardId: String, now: Long): State {
     val o = s.occ
     val b = s.board
-    if (o == null || o.state != OccState.ACTIVE || o.id != occId || b?.id != boardId || o.puzzleSolved) return s
-    val k = (b.id.substringBefore('-').removePrefix("b").toIntOrNull() ?: 1) + 1
-    return s.copy(board = Board("b$k-${o.due}", null, 0, 0))
+    if (o == null || o.state != OccState.ACTIVE || o.id != occId || b?.id != boardId || !Board2048.isLoss(b.snapshot)) return s
+    return close(s, o.copy(state = OccState.COMPLETED, completedAt = now, reason = "LOSS"))
   }
 
-  /** A real move on the alarm board is the user's own engagement: it acknowledges (sound off) and restarts the quiet window. Creating a fresh board (moves 0) is not. */
+  /** The one place an occurrence ends: bumps the generation (queued callbacks die), clears notices, sound and the next deadline. */
+  private fun close(s: State, o: Occurrence, st: AlertState = AlertState.ACKNOWLEDGED) = s.copy(occ = o, board = null,
+    ses = s.ses.copy(state = st, generation = s.ses.generation + 1, posted = emptyList(), soundOn = false, nextAt = 0))
+
+  /** A real move on the alarm board is the user's own engagement: it silences the current sound. Creating a fresh board (moves 0) is not. */
   fun persist(s: State, occId: String?, boardId: String?, snap: String, score: Long, moves: Int, now: Long = 0): State {
     if (occId == null) return s.copy(free = Free(snap, score, moves))
     val o = s.occ

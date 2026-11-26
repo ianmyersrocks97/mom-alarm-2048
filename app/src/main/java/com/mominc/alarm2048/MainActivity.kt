@@ -34,7 +34,7 @@ interface Host {
 }
 
 /** Hosts the bundled mini-computer + 2048 board. Leaving the Activity never completes an alarm occurrence. */
-class MainActivity : Activity(), Host {
+class AlarmActivity : Activity(), Host {
   private lateinit var web: WebView
 
   @SuppressLint("SetJavaScriptEnabled")
@@ -74,8 +74,9 @@ class MainActivity : Activity(), Host {
 
   private fun back() = web.evaluateJavascript("window.momBack?momBack():false") { if (it != "true") finish() }
 
-  /** Tapping a notice means the person is looking at the challenge: acknowledged (sound stops), never completed. */
+  /** Tapping an alert means the person is looking at the app: the current sound stops, the escalation carries on, nothing is dismissed. */
   private fun openedFromNotice(i: Intent) { // a full-screen launch is the system showing the alarm, not a touch: no ack, the web acks on the first tap
+    if (i.getBooleanExtra(Engine.EXTRA_SETTINGS, false)) Engine.wantSettings = true // the stage 4 "Reminder settings" action
     if (!i.getBooleanExtra(Engine.EXTRA_FULL, false)) i.getStringExtra(Engine.EXTRA_OCC)?.let { Engine.ack(this, it) }
   }
 
@@ -137,9 +138,14 @@ object Bridge {
         "solved" -> if (!alarmOk || board == null) err(id, "stale")
         else if (m.optInt("value") != Cfg.WIN_VALUE || m.optInt("tier") < Cfg.WIN_TIER) err(id, "not2048")
         else Engine.solved(c, occ!!, board, m.getInt("tier")).let { if (it == Solve.REJECTED) err(id, "rejected") else ok(id, context(c)) }
-        "taskDone" -> if (!alarmOk) err(id, "stale") else Engine.taskDone(c, occ!!).let { if (it == Solve.REJECTED) err(id, "rejected") else ok(id, context(c)) }
-        "stop" -> if (!alarmOk) err(id, "stale") else { Engine.stop(c, occ!!); ok(id, context(c)) }
-        "lost" -> if (!alarmOk || board == null) err(id, "stale") else { Engine.lost(c, occ!!, board); ok(id, context(c)) }
+        "emergency" -> if (!alarmOk) err(id, "stale") else if (m.optLong("heldMs") < Cfg.EMERGENCY_HOLD_MS) err(id, "hold") else { Engine.emergency(c, occ!!); ok(id, context(c)) }
+        "lost" -> if (!alarmOk || board == null) err(id, "stale") else if (Engine.lost(c, occ!!, board)) ok(id, context(c)) else err(id, "playable")
+        "turnOff" -> when (val r = Engine.turnOff(c)) {
+          is Off.Ok -> ok(id, context(c))
+          is Off.Locked -> JSONObject().put("id", id).put("ok", false).put("err", "locked").put("remainingMs", r.remainingMs).toString()
+          Off.NoReminder -> err(id, "none")
+        }
+        "stage" -> ok(id, JSONObject().put("stage", Engine.stage(Engine.load(c)) + 1).put("unlockAt", Core.offUnlockAt(Engine.load(c))))
         "arm" -> { arm(c, m, host, id, reply); return }
         "preview" -> if (Sounds.startPreview(c, m.optString("sound"))) ok(id, null) else err(id, "preview")
         "previewStop" -> { Sounds.stopPreview(); ok(id, null) }
@@ -154,14 +160,14 @@ object Bridge {
   private fun arm(c: android.content.Context, m: JSONObject, host: Host, id: Any?, reply: (String) -> Unit) {
     val j = m.getJSONObject("cfg")
     val task = if (j.isNull("task")) null else j.optString("task").trim().ifEmpty { null }
-    val cfg = Config(if (j.isNull("sound")) null else j.optString("sound"), j.optInt("intensity", 3), j.optBoolean("followUps"), j.optBoolean("vibrate"),
-      j.optBoolean("tandem"), j.optBoolean("fullScreen"), task)
+    val cfg = Config(if (j.isNull("sound")) null else j.optString("sound"), 3, j.optBoolean("followUps"), j.optBoolean("vibrate"),
+      false, j.optBoolean("fullScreen"), task?.take(Cfg.LABEL_MAX))
     val d = Draft(m.getInt("hour"), m.getInt("minute"), cfg)
     when (Core.apply(Engine.load(c), d, null, System.currentTimeMillis(), ZoneId.systemDefault())) {
       is Applied.Ok -> reply(ok(id, context(c))) // unchanged and already confirmed
       Applied.BadSound -> reply(err(id, "sound"))
       Applied.NeedsConfirm -> {
-        val summary = Core.summary(d.copy(cfg = cfg.copy(task = task?.take(60)))) + "\n\n" + Cfg.LONG_NAME
+        val summary = Core.summary(d) + "\n\n" + Cfg.LONG_NAME
         host.confirm("Arm this alarm", summary, "Arm this alarm", "Back") { yes ->
           if (!yes) return@confirm reply(err(id, "cancelled"))
           val r = Engine.apply(c, d, System.currentTimeMillis())
@@ -175,7 +181,7 @@ object Bridge {
   private fun err(id: Any?, why: String) = JSONObject().put("id", id).put("ok", false).put("err", why).toString()
 
   private fun cfgJson(g: Config) = JSONObject().put("sound", g.sound ?: JSONObject.NULL).put("intensity", g.intensity).put("followUps", g.followUps)
-    .put("vibrate", g.vibrate).put("tandem", g.tandem).put("fullScreen", g.fullScreen).put("task", g.task ?: JSONObject.NULL)
+    .put("vibrate", g.vibrate).put("fullScreen", g.fullScreen).put("task", g.task ?: JSONObject.NULL)
 
   private fun context(c: android.content.Context): JSONObject {
     val s = Engine.load(c)
@@ -183,15 +189,16 @@ object Bridge {
       .put("notify", Engine.canNotify(c)).put("exact", Engine.canExact(c)).put("fullScreenOk", Engine.canFullScreen(c))
       .put("sounds", JSONArray(Cfg.SOUNDS.map { JSONObject().put("id", it.key).put("name", it.value) }))
     s.sched?.let {
-      j.put("sched", JSONObject().put("hour", it.hour).put("minute", it.minute).put("armed", it.armed).put("nextDue", it.nextDue)
+      j.put("sched", JSONObject().put("hour", it.hour).put("minute", it.minute).put("armed", it.armed).put("enabled", it.enabled).put("nextDue", it.nextDue)
         .put("cfg", cfgJson(it.cfg)).put("confirmedAt", it.conf?.takeIf { cf -> cf.cfgRev == it.cfgRev }?.at ?: JSONObject.NULL).put("legacy", it.cfg.sound == null))
     }
     val o = s.occ
     if (s.active && o != null && s.board != null) {
       j.put("alarm", JSONObject().put("occId", o.id).put("boardId", s.board.id).put("token", Engine.tokens.issue(o.id, s.board.id))
         .put("snapshot", s.board.snapshot ?: JSONObject.NULL).put("score", s.board.score).put("moves", s.board.moves)
-        .put("task", o.cfg.task ?: JSONObject.NULL).put("puzzleSolved", o.puzzleSolved))
+        .put("task", o.cfg.task ?: JSONObject.NULL))
     }
+    j.put("stage", Engine.stage(s) + 1).put("unlockAt", Core.offUnlockAt(s)).put("settings", Engine.wantSettings.also { Engine.wantSettings = false })
     j.put("last", o?.let { JSONObject().put("state", it.state.name).put("reason", it.reason) } ?: JSONObject.NULL)
     j.put("free", JSONObject().put("token", Engine.tokens.issue(null, null)).put("snapshot", s.free.snapshot ?: JSONObject.NULL).put("score", s.free.score).put("moves", s.free.moves))
     return j

@@ -64,7 +64,7 @@ object Sounds {
 /**
  * The single alarm sound session: a foreground service of type systemExempted (API 34+ needs exact-alarm access, rechecked by [Engine]).
  * It re-reads the persisted state + generation before it plays, so a stale start (completed / stopped / superseded) makes no sound.
- * Vibration only when the person chose it. Loop length is bounded; it never forces the device volume.
+ * Vibration only when the person chose it. One play, bounded by a safety stop; it never forces the device volume.
  */
 class RingService : Service() {
   private var player: MediaPlayer? = null
@@ -82,12 +82,13 @@ class RingService : Service() {
     if (cfg == null) { stopSelf(); return START_NOT_STICKY } // stale start: play nothing
     release()
     Sounds.stopPreview()
-    val p = Sounds.open(this, cfg.sound, true)
+    val p = Sounds.open(this, cfg.sound, false)
     if (p == null) { Engine.ringEnded(this, o, g); stopSelf(); return START_NOT_STICKY }
     val am = getSystemService(AudioManager::class.java)
     val f = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(Sounds.attrs).setOnAudioFocusChangeListener { }.build()
     am.requestAudioFocus(f) // the alarm keeps playing even if focus is later taken; others duck/pause while we hold it
     focus = f
+    p.setOnCompletionListener { Engine.ringEnded(this, o, g); stopSelf() } // ONE play of the chosen sound, then the session ends
     p.start()
     player = p
     if (cfg.vibrate) vibrate()
@@ -99,10 +100,9 @@ class RingService : Service() {
     Engine.ensureChannels(this)
     val b = Notification.Builder(this, Engine.CH_RING)
       .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-      .setContentTitle("ADHD alarm is ringing").setContentText("Open it, merge a 2048 tile, or Stop.").setSubText(Cfg.LONG_NAME)
+      .setContentTitle(Copy.TITLE).setContentText("Playing your reminder sound.").setVisibility(Notification.VISIBILITY_PRIVATE)
       .setCategory(Notification.CATEGORY_ALARM).setOngoing(true)
       .setContentIntent(Engine.openIntent(this, occId, Engine.RING_ID))
-      .addAction(Notification.Action.Builder(null, "Stop alarm", Engine.stopIntent(this, occId)).build())
     // Optional, separately opted-in. Only when the platform says the app may use it (API 34+: canUseFullScreenIntent).
     if (full && Engine.canFullScreen(this)) b.setFullScreenIntent(Engine.openIntent(this, occId, Engine.RING_ID + 1, full = true), true)
     // The type constant exists from API 34; before that the manifest-declared type applies on its own.

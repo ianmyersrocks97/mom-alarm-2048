@@ -4,15 +4,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 
-/** Daily clock alarm, escalation steps, Stop and dismissal records. Idempotent: Core ignores stale revisions/generations. */
+/** Daily clock alarm, escalation steps and dismissal records. Idempotent: Core ignores stale revisions/generations. */
 class AlarmReceiver : BroadcastReceiver() {
   override fun onReceive(c: Context, i: Intent) {
     val occ = i.getStringExtra(Engine.EXTRA_OCC)
     when (i.action) {
       Engine.ACTION_DAILY -> Engine.onDaily(c, i.getIntExtra("rev", -1), i.getLongExtra("due", -1))
       Engine.ACTION_REPEAT -> Engine.onRepeat(c, occ ?: return, i.getIntExtra("gen", -1))
-      Engine.ACTION_TANDEM -> Engine.onTandem(c, occ ?: return, i.getIntExtra("gen", -1), i.getIntExtra("stage", -1))
-      Engine.ACTION_STOP -> Engine.stop(c, occ ?: return)
       Engine.ACTION_DISMISSED -> Engine.onDismissed(c, occ ?: return, i.getIntExtra("nid", -1)) // observed only, never a completion
     }
   }
