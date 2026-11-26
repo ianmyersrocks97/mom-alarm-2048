@@ -25,6 +25,7 @@ class AlarmReceiver : BroadcastReceiver() {
  */
 class BootReceiver : BroadcastReceiver() {
   override fun onReceive(c: Context, i: Intent) {
+    android.util.Log.i("MomAlarm", "boot receiver ${i.action} unlocked=${DirectBoot.unlocked(c)}")
     when (i.action) {
       Intent.ACTION_LOCKED_BOOT_COMPLETED -> DirectBoot.onLockedBoot(c)
       Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> if (DirectBoot.unlocked(c)) Engine.resume(c, clockOnly = false)

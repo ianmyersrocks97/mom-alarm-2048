@@ -69,3 +69,20 @@ object HostImpl : ExtrasHost {
     return if (Engine.save(ctx, d) is SaveRes.Ok) id else null
   }
 }
+
+/**
+ * ROUND 2 CALL SITE. Lane A2's `extra.ExtrasOutputs.onStage(ctx, occId, stage)` / `onIdle(ctx)` (widget, tile, overlay, webhook refresh) are looked up by
+ * reflection so this build compiles and runs without them: a missing class or method is a silent no-op, and a failing one can never touch the alarm.
+ */
+object ExtrasHook {
+  private const val CLS = "com.mominc.alarm2048.extra.ExtrasOutputs"
+  private fun call(name: String, types: Array<Class<*>>, vararg args: Any?) {
+    try {
+      val k = Class.forName(CLS)
+      val m = k.getMethod(name, *types)
+      m.invoke(if (java.lang.reflect.Modifier.isStatic(m.modifiers)) null else k.getField("INSTANCE").get(null), *args)
+    } catch (_: ClassNotFoundException) { /* lane A2 not merged yet */ } catch (_: NoSuchMethodException) { } catch (e: Throwable) { android.util.Log.w("MomAlarm", "extras hook $name failed: $e") }
+  }
+  fun onStage(c: Context, occId: String, stage: Int) = call("onStage", arrayOf(Context::class.java, String::class.java, Int::class.javaPrimitiveType!!), c, occId, stage)
+  fun onIdle(c: Context) = call("onIdle", arrayOf(Context::class.java), c)
+}

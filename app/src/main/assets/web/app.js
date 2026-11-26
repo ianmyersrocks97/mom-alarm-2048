@@ -76,6 +76,7 @@ async function tick() {
   const r = await call('stage');
   if (!r.ok) return;
   paintLogo(r.ctx.stage); unlockAt = r.ctx.unlockAt;
+  if (r.ctx.active !== (ctx?.alarms?.length ?? 0) && mode === 'menu') { await refreshCtx(); paintMenu(); } // an alarm started or ended while the list is open
   if (mode === 'time') { rems = await adapter.list(); paintOff(); }
 }
 setInterval(tick, 2000);

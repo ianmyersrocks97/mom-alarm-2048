@@ -128,6 +128,13 @@ object Engine {
       am(c).cancel(DirectBoot.pi(c, e.id, 0, 0)) // unlocked: the normal path owns the clock, so no Direct Boot twin
     }
     DirectBoot.write(c, s)
+    cancelLegacy(c)
+  }
+
+  /** 0.3.0 scheduled with request codes 1 (due) and 2 (repeat) and no data URI; those alarms survive an in-place update, so drop them (the per-reminder identities above replace them). */
+  private fun cancelLegacy(c: Context) {
+    for (code in 1..2) PendingIntent.getBroadcast(c, code, Intent(c, AlarmReceiver::class.java).setAction(if (code == 1) ACTION_DAILY else ACTION_REPEAT), PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+      ?.let { am(c).cancel(it); it.cancel() }
   }
 
   private fun scheduleRepeat(c: Context, rem: String, occ: String, gen: Int, at: Long) {
@@ -140,7 +147,7 @@ object Engine {
     val o = e.st.occ ?: return
     am(c).cancel(pi(c, ACTION_REPEAT, PIds.repeat(e.id, o.id)))
     e.st.ses.posted.forEach { nm(c).cancel(PIds.nid(e.slot, it)) }
-    if (load(c).entries.none { it.id != e.id && it.st.active }) nm(c).cancel(SUMMARY_ID)
+    if (load(c).entries.none { it.id != e.id && it.st.active }) { nm(c).cancel(SUMMARY_ID); ExtrasHook.onIdle(c) } // ROUND 2 call site (no-op until lane A2 is merged)
     stopRing(c, o.id)
   }
 
@@ -254,7 +261,8 @@ object Engine {
         android.util.Log.i("MomAlarm", "ALERT rem=$rem stage=${p.stage + 1} id=${p.notifId} sinceT0=${t - (p.state.occ?.due ?: 0)}ms next=${p.nextAt - (p.state.occ?.due ?: 0)}ms ring=${p.ringMs > 0}")
         val ringing = p.ringMs > 0 && startRing(c, rem, occId, gen, ringMs(ne, p, t))
         if (p.ringMs > 0 && !ringing) mutate(c, rem, f = { s -> Core.ringEnded(s, occId, gen) to Unit })
-        mutate(c, rem, f = { s -> Core.deliveryResult(s, p.notifId, if (post(c, ne, p, ringing)) "POSTED" else "BLOCKED") to Unit })
+        mutate(c, rem, f = { s -> Core.deliveryResult(s, p.notifId, if (post(c, ne, p, ringing || (!mayRing && ne.st.occ?.cfg?.sound != null))) "POSTED" else "BLOCKED") to Unit })
+        ExtrasHook.onStage(c, occId, p.stage + 1) // ROUND 2: widget / tile / overlay / webhook refresh (no-op until lane A2 is merged)
       }
       if (p.nextAt > 0) scheduleRepeat(c, rem, occId, gen, p.nextAt)
     }

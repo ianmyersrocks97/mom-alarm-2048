@@ -47,7 +47,7 @@ object Bridge {
         // the hold itself is the UI's; native refuses a claim that is clearly shorter than the ~3 s hold
         "emergency" -> if (occ == null || Engine.remOf(c, occ) == null) err(id, "stale") else if (m.optLong("heldMs") < Cfg.EMERGENCY_HOLD_MS) err(id, "hold") else { Engine.emergency(c, occ); ok(id, context(c, null)) }
         "snooze" -> if (occ == null) err(id, "stale") else data(id, JSONObject().put("until", Engine.snooze(c, occ)))
-        "stage" -> Engine.load(c).let { s -> ok(id, JSONObject().put("stage", Engine.stage(s) + 1).put("unlockAt", s.entries.maxOfOrNull { Core.offUnlockAt(it.st) } ?: 0L)) }
+        "stage" -> Engine.load(c).let { s -> ok(id, JSONObject().put("stage", Engine.stage(s) + 1).put("unlockAt", s.entries.maxOfOrNull { Core.offUnlockAt(it.st) } ?: 0L).put("active", s.entries.count { it.st.active })) }
         // ---- contract adapter ----
         "list" -> data(id, Engine.list(c))
         "save" -> when (val r = Engine.save(c, m.getJSONObject("reminder"))) {
