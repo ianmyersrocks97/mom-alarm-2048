@@ -2,8 +2,10 @@ import {newGame, move, encode, decode, WIN_TIER, WIN_VALUE, SIZE} from './board.
 import {mountComputer} from './computer.js';
 import {adapter, call, setFallback} from './android-adapter.js';
 import {HOLD_MS} from './stages.js';
+import {icon} from './ui/glyphs.js';
 
 const $ = id => document.getElementById(id);
+$('playback').innerHTML = icon('back'); $('stop').innerHTML = icon('octagon');   // wordless play screen; names stay in aria-label
 const native = window.MomAlarmNative;
 
 // ---- plain-browser preview only: a tiny in-memory stand-in so the page renders outside the APK ----
@@ -77,7 +79,7 @@ async function enter(kind, occ) {
   game = (src.snapshot && decode(src.snapshot)) || null;
   if (!game) { game = newGame(); await persist(); } // persist a fresh board at once so a recreated Activity restores THIS board
   else { game.score = src.score || game.score; game.moves = src.moves || game.moves; }
-  $('mode').textContent = kind === 'alarm' ? 'ALARM' : 'FREE PLAY';
+  $('mode').innerHTML = icon(kind === 'alarm' ? 'bell' : 'board2048');
   $('msg').textContent = kind === 'alarm' ? 'Play 2048 to the end (win or lose) to dismiss this reminder.' : 'Free play. Never touches the alarm.';
   show('play'); draw(); paintActs();
   acked = false; // the first touch below silences the current sound; it never dismisses anything
