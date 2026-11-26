@@ -57,10 +57,11 @@ class CoreTest {
     assertNull(Core.onDaily(changed, oldRev, oldDue, oldDue, utc))
   }
 
-  @Test fun changingTimeNeverDismissesAnActiveOccurrence() {
+  @Test fun editingOtherSettingsNeverDismissesAnActiveOccurrence() {
     val a = fire(armed())
-    val c = (Core.apply(a, Draft(9, 0, horn), a.occ!!.due + 1000, a.occ.due + 1000, utc) as Applied.Ok).state
+    val c = (Core.apply(a, Draft(7, 0, horn.copy(vibrate = true)), a.occ!!.due + 1000, a.occ.due + 1000, utc) as Applied.Ok).state
     assertTrue(c.active); assertEquals(a.occ, c.occ); assertEquals(a.board, c.board)
+    assertTrue(Core.apply(a, Draft(9, 0, horn), a.occ.due + 1000, a.occ.due + 1000, utc) is Applied.Locked) // a time change waits for T0+540 s
   }
 
   @Test fun nextDailyWhileActiveCoalescesInsteadOfStacking() {
@@ -519,5 +520,36 @@ class CoreTest {
     assertEquals(off, State.fromJson(off.toJson()))
     val v2 = JSONObject(armed().toJson()); v2.getJSONObject("sched").remove("en") // a 0.2.0 file has no enabled flag: it is enabled
     assertTrue(State.fromJson(v2.toString()).sched!!.enabled)
+  }
+
+  // ---- changing the reminder's time is a stop path, locked like Turn off -------------------------------------------
+  @Test fun changingTheTimeIsRejectedAt539sAcceptedAt540sAndEndsTheOccurrence() {
+    val s = atStage(2); val due = s.occ!!.due; val oldRev = s.sched!!.rev; val oldDue = s.sched!!.nextDue
+    val d = Draft(9, 15, horn)
+    assertEquals(Applied.Locked(1_000), Core.apply(s, d, null, due + 539_000, utc)) // even without a confirmation: no dialog for a locked change
+    assertEquals(Applied.Locked(1_000), Core.apply(s, d, due + 539_000, due + 539_000, utc))
+    assertEquals(OccState.ACTIVE, s.occ.state)
+    assertTrue(Core.apply(s, Draft(7, 0, horn.copy(vibrate = true)), due + 100, due + 100, utc) is Applied.Ok) // other edits are not time changes
+    val ok = Core.apply(s, d, due + 540_000, due + 540_000, utc) as Applied.Ok
+    val n = ok.state
+    assertEquals(OccState.CANCELLED, n.occ!!.state); assertEquals("TIME_CHANGED", n.occ.reason)
+    assertTrue(n.sched!!.enabled); assertEquals(9, n.sched.hour); assertEquals(15, n.sched.minute)
+    assertTrue(n.ses.posted.isEmpty()); assertFalse(n.ses.soundOn)
+    assertNull(Core.onRepeat(n, s.occ.id, s.gen, due + 600_000)); assertNull(Core.onRepeat(n, s.occ.id, n.gen, due + 600_000)) // the old chain never fires again
+    assertNull(Core.onDaily(n, oldRev, oldDue, oldDue, utc)) // old alarm intent is stale
+    val newDue = n.sched.nextDue
+    assertTrue(newDue > due + 540_000)
+    val fresh = Core.onDaily(n, n.sched.rev, newDue, newDue, utc)!! // the new time starts exactly one chain
+    assertNotEquals(s.occ.id, fresh.occ!!.id)
+    val (alerts, _) = chain(fresh, 100)
+    assertEquals(listOf(0L), alerts.map { it.first })
+    assertNull(Core.onDaily(fresh, n.sched.rev, newDue, newDue, utc)) // a duplicate fire adds no second chain
+  }
+
+  @Test fun changingTheTimeIsOrdinaryOutsideAnActiveOccurrenceOrWithoutEscalation() {
+    val idle = armed()
+    assertTrue(Core.apply(idle, Draft(8, 0, horn), t0, t0, utc) is Applied.Ok)
+    val one = fire(armedWith(horn.copy(followUps = false)))
+    assertTrue(Core.apply(one, Draft(8, 0, horn.copy(followUps = false)), one.occ!!.due + 1, one.occ.due + 1, utc) is Applied.Ok)
   }
 }

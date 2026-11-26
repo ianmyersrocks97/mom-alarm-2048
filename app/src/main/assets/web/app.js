@@ -58,7 +58,7 @@ function paintOff() {
   const s = ctx.sched, left = unlockAt - Date.now();
   $('off').hidden = !s || !s.enabled;
   $('off').disabled = left > 0;
-  $('offmsg').textContent = left > 0 ? `Turn off alarm unlocks in ${mmss(left)}. Emergency stop works any time.` : '';
+  $('offmsg').textContent = left > 0 ? `Turn off alarm and changing the time unlock in ${mmss(left)}. Emergency stop works any time.` : '';
   $('emerg2').hidden = !ctx.alarm;
 }
 /** The one in-app logo (menu + game header) always shows the app-wide stage; the countdown ticks with it. */
@@ -264,7 +264,9 @@ $('save').onclick = async () => {
   const cfg = {sound, followUps: $('followUps').checked, vibrate: $('vibrate').checked,
     fullScreen: $('fullScreen').checked, task: $('task').value.trim() || null};
   const r = await call('arm', {hour: h, minute: m, cfg}); // native shows the full "Arm this alarm" summary; Back changes nothing
-  if (r.ok) ctx = r.ctx; else $('armstate').textContent = r.err === 'cancelled' ? 'Not armed. Nothing changed.' : 'Could not arm that.';
+  if (r.ok) ctx = r.ctx;
+  else if (r.err === 'locked') { unlockAt = Date.now() + r.remainingMs; $('armstate').textContent = `The time can't change yet: it unlocks in ${mmss(r.remainingMs)}.`; paintOff(); return; }
+  else $('armstate').textContent = r.err === 'cancelled' ? 'Not armed. Nothing changed.' : 'Could not arm that.';
   if (r.ok) paintTime();
   if (r.ok && (!ctx.notify || !ctx.exact)) call('permissions'); // permission flow starts right after the first arm
 };

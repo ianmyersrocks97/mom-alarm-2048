@@ -102,7 +102,9 @@ object Engine {
 
   /** Confirmed draft -> schedule revision. Returns null when the draft was rejected (no confirmation / bad sound). */
   fun apply(c: Context, d: Draft, confirmedAt: Long?): Applied {
-    val r = mutate<Applied>(c, { s -> Core.apply(s, d, confirmedAt, now(), zone()).let { a -> (if (a is Applied.Ok) a.state else s) to a } })
+    val r = mutate<Applied>(c, { s -> Core.apply(s, d, confirmedAt, now(), zone()).let { a -> (if (a is Applied.Ok) a.state else s) to a } }) { old, new, _ ->
+      if (old.active && !new.active) cancelCampaign(c, old) // a time change after T0+540 s ends the occurrence: sound, notices and queued repeats go
+    }
     if (r is Applied.Ok && r.changed) arm(c)
     return r
   }

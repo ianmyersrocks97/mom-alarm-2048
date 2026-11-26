@@ -142,7 +142,7 @@ object Bridge {
         "lost" -> if (!alarmOk || board == null) err(id, "stale") else if (Engine.lost(c, occ!!, board)) ok(id, context(c)) else err(id, "playable")
         "turnOff" -> when (val r = Engine.turnOff(c)) {
           is Off.Ok -> ok(id, context(c))
-          is Off.Locked -> JSONObject().put("id", id).put("ok", false).put("err", "locked").put("remainingMs", r.remainingMs).toString()
+          is Off.Locked -> locked(id, r.remainingMs)
           Off.NoReminder -> err(id, "none")
         }
         "stage" -> ok(id, JSONObject().put("stage", Engine.stage(Engine.load(c)) + 1).put("unlockAt", Core.offUnlockAt(Engine.load(c))))
@@ -163,21 +163,23 @@ object Bridge {
     val cfg = Config(if (j.isNull("sound")) null else j.optString("sound"), 3, j.optBoolean("followUps"), j.optBoolean("vibrate"),
       false, j.optBoolean("fullScreen"), task?.take(Cfg.LABEL_MAX))
     val d = Draft(m.getInt("hour"), m.getInt("minute"), cfg)
-    when (Core.apply(Engine.load(c), d, null, System.currentTimeMillis(), ZoneId.systemDefault())) {
+    when (val r = Core.apply(Engine.load(c), d, null, System.currentTimeMillis(), ZoneId.systemDefault())) {
       is Applied.Ok -> reply(ok(id, context(c))) // unchanged and already confirmed
       Applied.BadSound -> reply(err(id, "sound"))
+      is Applied.Locked -> reply(locked(id, r.remainingMs))
       Applied.NeedsConfirm -> {
         val summary = Core.summary(d) + "\n\n" + Cfg.LONG_NAME
         host.confirm("Arm this alarm", summary, "Arm this alarm", "Back") { yes ->
           if (!yes) return@confirm reply(err(id, "cancelled"))
           val r = Engine.apply(c, d, System.currentTimeMillis())
-          reply(if (r is Applied.Ok) ok(id, context(c)) else err(id, "rejected"))
+          reply(if (r is Applied.Ok) ok(id, context(c)) else if (r is Applied.Locked) locked(id, r.remainingMs) else err(id, "rejected"))
         }
       }
     }
   }
 
   private fun ok(id: Any?, ctx: JSONObject?) = JSONObject().put("id", id).put("ok", true).put("ctx", ctx ?: JSONObject.NULL).toString()
+  private fun locked(id: Any?, ms: Long) = JSONObject().put("id", id).put("ok", false).put("err", "locked").put("remainingMs", ms).toString()
   private fun err(id: Any?, why: String) = JSONObject().put("id", id).put("ok", false).put("err", why).toString()
 
   private fun cfgJson(g: Config) = JSONObject().put("sound", g.sound ?: JSONObject.NULL).put("intensity", g.intensity).put("followUps", g.followUps)

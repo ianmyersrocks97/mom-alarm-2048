@@ -156,6 +156,8 @@ sealed class Applied {
   /** The draft differs from the armed alarm and no "Arm this alarm" confirmation came with it. */
   object NeedsConfirm : Applied()
   object BadSound : Applied()
+  /** Changing the reminder's time is refused (same lock as Turn off) while an escalating occurrence is younger than T0+540 s. */
+  data class Locked(val remainingMs: Long) : Applied()
 }
 
 /** What the Android layer must do after a pure transition. [post] == false means "defer": nothing to show, look again at [nextAt]. */
@@ -231,7 +233,7 @@ object Core {
       append("Time: %02d:%02d, repeats daily (device time)\n".format(d.hour, d.minute))
       append("Reminder text: ${c.task ?: "none (shows as \"${Copy.FALLBACK}\")"}\n")
       append("Sound: ${Cfg.SOUNDS[c.sound] ?: "none"}\n")
-      append(if (c.followUps) "Escalating alerts: ON. Alerts at 0:00, 5:00, 8:00 and 9:00 after the due time, then every 30 s until you finish a game of 2048 (win or lose). Turn off alarm stays locked for the first 9:00; Emergency stop (hold ~3 s) always works.\n"
+      append(if (c.followUps) "Escalating alerts: ON. First alert at the due time, then after gaps of 5 min, 3 min and 1 min, then every 30 s until you finish a game of 2048 (win or lose). Turn off alarm and changing the time stay locked for the first 9 min; Emergency stop (hold ~3 s) always works.\n"
         else "Escalating alerts: off (one notice only)\n")
       append("Vibration: ${onOff(c.vibrate)}\n")
       append("Full-screen alarm: ${onOff(c.fullScreen)}")
@@ -248,12 +250,21 @@ object Core {
     val old = s.sched
     if (old != null && old.enabled && old.hour == d.hour && old.minute == d.minute && old.cfg == d.cfg && old.conf != null) return Applied.Ok(s, false)
     if (d.cfg.sound !in Cfg.SOUNDS || d.cfg.intensity !in 1..3) return Applied.BadSound
+    val act = s.occ?.takeIf { it.state == OccState.ACTIVE && escalates(it.cfg) }
+    val timeChanged = old != null && (old.hour != d.hour || old.minute != d.minute)
+    if (act != null && timeChanged) {
+      val left = act.due + Cfg.OFF_LOCK_MS - now
+      if (left > 0) return Applied.Locked(left) // enforced here, in the transition, before any confirmation dialog
+    }
     if (confirmedAt == null) return Applied.NeedsConfirm
     val c = d.cfg.copy(task = d.cfg.task?.trim()?.take(Cfg.LABEL_MAX)?.ifEmpty { null })
     val cfgRev = (old?.cfgRev ?: 0) + 1
     val sched = Schedule(old?.id ?: "daily", d.hour, d.minute, (old?.rev ?: 0) + 1, nextDue(now, d.hour, d.minute, zone), old?.armed ?: false,
       "daily", c, cfgRev, Confirmation(cfgRev, confirmedAt, summary(d.copy(cfg = c))), true)
-    return Applied.Ok(s.copy(sched = sched), true)
+    val next = s.copy(sched = sched)
+    // From T0+540 s a saved NEW time ends the current occurrence (queued callbacks die with the generation bump); the reminder stays enabled at the new time.
+    val ended = s.occ?.takeIf { it.state == OccState.ACTIVE && timeChanged }
+    return Applied.Ok(if (ended != null) close(next, ended.copy(state = OccState.CANCELLED, reason = "TIME_CHANGED"), AlertState.SILENCED) else next, true)
   }
 
   fun setArmed(s: State, armed: Boolean) = s.copy(sched = s.sched?.copy(armed = armed))

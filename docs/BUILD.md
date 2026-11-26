@@ -11,7 +11,7 @@ section below; the 0.2.0 contract after it still applies except where 0.3.0 says
 - **Launcher**: four `activity-alias` entries targeting `AlarmActivity` (the class formerly `MainActivity`). `.MainActivity` is now the stage 1 alias, so the 0.2.0
   component name (and a pinned shortcut to it) survives the update; `.LauncherStage2..4` start disabled. `StageIcons.sync` enables the wanted alias first and then disables
   the others, and does nothing when the enabled set already matches (`StageIcons.plan`). The logo = highest unresolved stage across reminders, ties to the earliest due, stage 1 when none.
-- **Escalation** is measured from the due time T0 (not from delivery): alerts at 0, 300, 480, 540 s, then every 30 s on stage 4. One exact alarm per occurrence
+- **Escalation** is measured from the due time T0 (not from delivery): first alert at T0, then gaps of 5 min, 3 min, 1 min, then 30 s (alerts at 0, 300, 480, 540, 570, 600... s from T0), stage 4 from 540 s. One exact alarm per occurrence
   (`REPEAT`, same PendingIntent slot, so a re-schedule replaces it) re-armed to the next deadline; a late delivery posts ONE alert at the current stage; a duplicate for the same slot posts nothing.
   Each alert plays the chosen sound once (RingService, not looped, 20 s safety bound; a new play replaces the previous one, so plays never overlap).
   Notification: title `MOM's: 2048 Reminder`, body per stage, stage face as the large icon, small icon stays the monochrome system alarm glyph, `VISIBILITY_PRIVATE` with a label-free public version.
@@ -22,6 +22,8 @@ section below; the 0.2.0 contract after it still applies except where 0.3.0 says
 - **Stopping**: a win (native re-checks the persisted board holds a 2048 tile) or a loss (native re-checks the persisted board is full AND no equal neighbours horizontally or vertically)
   dismisses THIS occurrence at any stage; no 2048 tile is required for a loss. Opening/tapping/swiping/restarting/abandoning does nothing. `Core.turnOff` refuses while an escalating
   occurrence is younger than T0+540 s (UI shows the countdown) and otherwise disables the reminder (revision bumped, scheduling cancelled, text kept, active occurrence ended as SETTINGS_OFF).
+  Changing the reminder's TIME is locked the same way (`Applied.Locked`, checked before the confirmation dialog); from T0+540 s a saved new time ends the occurrence (TIME_CHANGED, revision
+  bumped, queued repeats cancelled) and the reminder stays enabled at the new time.
   Emergency stop = hold ~3 s (native refuses < 2.5 s) in the game screen or Settings; ends the occurrence as EMERGENCY, never disables the reminder.
 - **State per occurrence** (adapted names): reminderId = `sched.id`; occurrenceId = `occ.id`; dueAt = `occ.due`; stage = derived from T0 (`Core.stageAt`), last alerted slot in `ses.slot`;
   nextDeadline = `ses.nextAt`; enabled = `sched.enabled`; outcome = `occ.state` + `occ.reason` (WIN, LOSS, EMERGENCY, SETTINGS_OFF, MISSED_WHILE_OFF); stage 4 latch = stage derived from elapsed time,
