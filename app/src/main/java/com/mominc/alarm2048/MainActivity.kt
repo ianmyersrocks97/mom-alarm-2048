@@ -67,12 +67,12 @@ class AlarmActivity : Activity(), Host {
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
     val loader = WebViewAssetLoader.Builder().setDomain("appassets.androidplatform.net")
-      .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
-      // the shared UI asks for the site's stage art (/apps/alarm/stages/stageN.webp); the APK carries the same four faces as bundled PNGs
-      .addPathHandler("/apps/alarm/stages/", WebViewAssetLoader.PathHandler { p ->
+      // the shared UI asks for the site's stage art (ui/settings.js: ../stages/stageN.webp); the APK carries the same four faces as bundled PNGs. Registered first: the first matching prefix wins.
+      .addPathHandler("/assets/web/stages/", WebViewAssetLoader.PathHandler { p ->
         val n = Regex("stage([1-4])[.]webp").matchEntire(p)?.groupValues?.get(1) ?: return@PathHandler null
         try { WebResourceResponse("image/png", null, assets.open("web/stage/stage$n.png")) } catch (_: Exception) { null }
-      }).build()
+      })
+      .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this)).build()
     if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true) // debug builds only
     web = WebView(this).apply {
       settings.javaScriptEnabled = true
@@ -137,7 +137,7 @@ class AlarmActivity : Activity(), Host {
     val d = e.occDef ?: e.live ?: e.def
     val pr = d.getJSONObject("present"); val sc = d.getJSONObject("screen")
     val full = intent.getBooleanExtra(Engine.EXTRA_FULL, false)
-    if (full && pr.optBoolean("lockScreen")) setShowWhenLocked(true)
+    if (pr.optBoolean("lockScreen")) setShowWhenLocked(true) // an alarm the person asked to see on the lock screen shows there however it was opened; it never bypasses the credential
     if (full && pr.optBoolean("wake")) { setTurnScreenOn(true) }
     if (pr.optBoolean("wake")) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     window.attributes = window.attributes.apply { screenBrightness = sc.optInt("brightness", 100).coerceIn(1, 100) / 100f }

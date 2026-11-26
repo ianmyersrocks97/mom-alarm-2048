@@ -255,12 +255,15 @@ object Engine {
         android.util.Log.i("MomAlarm", "ALERT rem=$rem stage=${p.stage + 1} id=${p.notifId} sinceT0=${t - (p.state.occ?.due ?: 0)}ms next=${p.nextAt - (p.state.occ?.due ?: 0)}ms ring=${p.ringMs > 0}")
         val ringing = p.ringMs > 0 && startRing(c, rem, occId, gen, ringMs(ne, p, t))
         if (p.ringMs > 0 && !ringing) mutate(c, rem, f = { s -> Core.ringEnded(s, occId, gen) to Unit })
-        mutate(c, rem, f = { s -> Core.deliveryResult(s, p.notifId, if (post(c, ne, p, ringing || (!mayRing && ne.st.occ?.cfg?.sound != null))) "POSTED" else "BLOCKED") to Unit })
+        mutate(c, rem, f = { s -> Core.deliveryResult(s, p.notifId, if (post(c, ne, p, ringing || suppressed(ne, mayRing), fsi = !suppressed(ne, mayRing))) "POSTED" else "BLOCKED") to Unit })
         ExtrasHook.onStage(c, occId, p.stage + 1) // ROUND 2: widget / tile / overlay / webhook refresh (no-op until lane A2 is merged)
       }
       if (p.nextAt > 0) scheduleRepeat(c, rem, occId, gen, p.nextAt)
     }
   }
+
+  /** The sound was wanted but another reminder owns the audio (or snooze): its notice stays quiet and does not pop the full-screen alarm over the owner. */
+  private fun suppressed(e: Entry, mayRing: Boolean) = !mayRing && e.st.occ?.cfg?.sound != null
 
   /** burst = one play per alert (bounded); continuous = loop until the next alert replaces it (bounded to 5 min). */
   private fun ringMs(e: Entry, p: Post, t: Long): Long {
@@ -396,7 +399,7 @@ object Engine {
    * Stage 4 adds the game and the reminder's settings. [quiet] = the sound session plays, so the notification must not also make a sound.
    * Lock screen: private by default with a label-free public version. A not-ringing alert still offers the full-screen intent when chosen.
    */
-  private fun post(c: Context, e: Entry, p: Post, quiet: Boolean): Boolean {
+  private fun post(c: Context, e: Entry, p: Post, quiet: Boolean, fsi: Boolean): Boolean {
     if (!canNotify(c)) return false // degraded: the capability registry already says so
     ensureChannels(c)
     val n = nm(c)
@@ -419,7 +422,7 @@ object Engine {
       .setGroup(GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
       .setContentIntent(open).setDeleteIntent(dismissed).setAutoCancel(false) // tapping or dismissing never ends the occurrence
     val d = e.occDef ?: e.live ?: e.def
-    if (!quiet && d.getJSONObject("present").optBoolean("fullScreen") && canFullScreen(c)) b.setFullScreenIntent(openIntent(c, e.id, occId, 300_000 + p.notifId, full = true), true)
+    if (fsi && d.getJSONObject("present").optBoolean("fullScreen") && canFullScreen(c)) b.setFullScreenIntent(openIntent(c, e.id, occId, 300_000 + p.notifId, full = true), true)
     if (p.stage >= 3) {
       b.addAction(Notification.Action.Builder(null, "Play 2048", openIntent(c, e.id, occId, 100_000 + p.notifId)).build())
       b.addAction(Notification.Action.Builder(null, "Reminder settings", openIntent(c, e.id, occId, 200_000 + p.notifId, settings = true)).build())

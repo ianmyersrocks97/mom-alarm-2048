@@ -1,3 +1,19 @@
+# Build and status - MOM's: 2048 Reminder 0.4.0 (versionCode 4)
+
+0.4.0 (lane A1 + A2 merged): multi-reminder store (`Store.kt`, prefs `alarm2048v4`; 0.3.0's single schedule migrates on first run as reminder `daily`, old prefs untouched + backup key
+`state_0_3_0_backup`), contract recurrence (`Recurrence.kt`), one audio arbiter, per-occurrence PendingIntent identities (`PIds`), outputs (`Outputs.kt`), capability registry (`Caps.kt`),
+web bridge (`Bridge.kt`) + `assets/web/android-adapter.js`, Direct Boot (`DirectBoot.kt`), lane A2 adapters in `extra/` (see docs/ADAPTERS.md).
+Settings UI = lane V's `ui/` copied into `assets/web/ui/`. **Re-sync + rebuild:**
+
+    node tools/sync_ui.mjs D:/myr5-work/2048-web        # or the w/2048-visual worktree; copies apps/alarm/ui/* and stages.js
+    set JAVA_HOME=C:\Tools\jdk-21 && gradlew.bat --no-daemon testDebugUnitTest assembleDebug
+    copy appuild\outputspk\debugpp-debug.apk dist\moms-2048-reminder-0.4.0.apk   (then sha256sum > .sha256)
+
+Android 17 audio hardening: systemExempted FGS + exact-alarm + USAGE_ALARM needs no mediaPlayback type (developer.android.com/about/versions/17/changes/bg-audio, WIU waived for exact-alarm
+USAGE_ALARM audio). Observed on the API 35 emulator image: with the screen off the alarm FGS gets `AUDIOFOCUS_REQUEST_FAILED` (HardeningEnforcer) yet the USAGE_ALARM MediaPlayer is `started`, unmuted.
+
+---
+
 # Build and status — MOM's: 2048 Reminder (com.mominc.alarm2048) 0.3.0
 
 Visible name **MOM's: 2048 Reminder** (application, activity, every launcher alias, in-app title; `MOM\'s:` escaped in strings.xml). 0.3.0 changes are in the

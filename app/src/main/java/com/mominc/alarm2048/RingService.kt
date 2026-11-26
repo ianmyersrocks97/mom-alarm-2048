@@ -71,8 +71,7 @@ class RingService : Service() {
       .setCategory(Notification.CATEGORY_ALARM).setOngoing(true)
     if (rem != null) {
       b.setContentIntent(Engine.openIntent(this, rem, occId, Engine.RING_ID))
-      // Optional, separately opted-in. Only when the platform says the app may use it (API 34+: canUseFullScreenIntent).
-      if (full && Engine.canFullScreen(this)) b.setFullScreenIntent(Engine.openIntent(this, rem, occId, Engine.RING_ID + 1, full = true), true)
+      // The full-screen alarm is attached to the alert notification itself (Engine.post), once per alert; this service notice only keeps the session foreground.
     }
     // The type constant exists from API 34; before that the manifest-declared type applies on its own.
     if (Build.VERSION.SDK_INT >= 34) startForeground(Engine.RING_ID, b.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED) else startForeground(Engine.RING_ID, b.build())
