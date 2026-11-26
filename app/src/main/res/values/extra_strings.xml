@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="extra_widget_desc">Next reminder time and MOM</string>
+  <string name="extra_sc_new">New reminder</string>
+  <string name="extra_sc_board">Open board</string>
+  <string name="extra_sc_quick">In %1$d min</string>
+  <string name="extra_tile_label">MOM\'s 2048</string>
+</resources>
