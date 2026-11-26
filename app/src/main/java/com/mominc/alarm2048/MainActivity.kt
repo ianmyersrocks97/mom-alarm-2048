@@ -1,14 +1,17 @@
 package com.mominc.alarm2048
 
 import android.Manifest
+import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
+import android.view.WindowManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -20,40 +23,47 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import org.json.JSONArray
 import org.json.JSONObject
-import java.time.ZoneId
 
 private const val ORIGIN = "https://appassets.androidplatform.net"
+private const val REQ_NOTIFY = 1
+private const val REQ_EXPORT = 20
+private const val REQ_IMPORT = 21
+private const val REQ_PERM = 22
+private val BORDER = intArrayOf(0xFFFFD36E.toInt(), 0xFFFF9A3C.toInt(), 0xFFFF4D4D.toInt(), 0xFFB00020.toInt())
 
-/** What the bridge needs from the Activity: system screens and the native "Arm this alarm" confirmation. */
-interface Host {
-  fun askPermissions()
-  fun askFullScreen()
-  fun confirm(title: String, message: String, yes: String, no: String, answer: (Boolean) -> Unit)
-}
-
-/** Hosts the bundled mini-computer + 2048 board. Leaving the Activity never completes an alarm occurrence. */
+/**
+ * Hosts the bundled web UI + 2048 board and, for an alarm, the native presentation: over the lock screen / screen on (only when the occurrence's
+ * record asks and the system launched it as a full-screen alarm), keep-screen-on, window brightness, a colored border with an optional slow pulse.
+ * Everything applied is restored in [onPause]. Leaving the Activity never completes an alarm occurrence.
+ */
 class AlarmActivity : Activity(), Host {
   private lateinit var web: WebView
   private lateinit var banner: android.widget.TextView
+  private lateinit var border: View
+  private var pulse: ObjectAnimator? = null
+  private var pendingExport: Pair<String, (Boolean) -> Unit>? = null
+  private var pendingImport: ((String?) -> Unit)? = null
+
   /** Never offers, downloads or installs while an occurrence is active (its game / alarm UI / ring belong to it) or the sound is playing. */
   private val updater: ReleaseUpdater by lazy {
-    ReleaseUpdater(this, isBusy = { Engine.load(this).let { it.active || it.ses.soundOn } },
-      onOffer = { e -> showBanner("Update available (v${e.versionName}). Tap to install.") { updater.install() } },
-      onMessage = { showBanner(it, null) })
+    ReleaseUpdater(this, isBusy = { Engine.load(this).entries.any { it.st.active } || RingService.owner != null },
+      onOffer = { e -> Updates.phase = "available"; Updates.version = e.versionName; showBanner("Update available (v${e.versionName}). Tap to install.") { updater.install() } },
+      onMessage = {
+        Updates.phase = when { it.startsWith("Downloading") -> "downloading"; it.startsWith("Update failed") -> "error"; it.contains("ready") -> "ready"; else -> Updates.phase }
+        showBanner(it, null)
+      })
   }
 
   /** Small non-blocking card over the web UI; a tap runs [tap] (the install), otherwise it only informs. */
   private fun showBanner(text: String, tap: (() -> Unit)?) {
-    banner.text = text; banner.visibility = android.view.View.VISIBLE
-    banner.setOnClickListener(tap?.let { t -> android.view.View.OnClickListener { banner.setOnClickListener(null); t() } })
+    banner.text = text; banner.visibility = View.VISIBLE
+    banner.setOnClickListener(tap?.let { t -> View.OnClickListener { banner.setOnClickListener(null); t() } })
   }
 
   @SuppressLint("SetJavaScriptEnabled")
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
-    if (intent.getBooleanExtra(Engine.EXTRA_FULL, false)) { setShowWhenLocked(true); setTurnScreenOn(true) } // only for the opted-in full-screen alarm
     val loader = WebViewAssetLoader.Builder().setDomain("appassets.androidplatform.net")
       .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this)).build()
     if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true) // debug builds only
@@ -77,15 +87,18 @@ class AlarmActivity : Activity(), Host {
       if (isMain && origin.toString() == ORIGIN) msg.data?.let { Bridge.handle(this, it, this) { out -> reply.postMessage(out) } }
     }
     banner = android.widget.TextView(this).apply {
-      setBackgroundColor(0xFFFFD36E.toInt()); setTextColor(0xFF2A0A44.toInt()); textSize = 14f; setPadding(24, 20, 24, 20); visibility = android.view.View.GONE
+      setBackgroundColor(0xFFFFD36E.toInt()); setTextColor(0xFF2A0A44.toInt()); textSize = 14f; setPadding(24, 20, 24, 20); visibility = View.GONE
     }
+    border = View(this).apply { visibility = View.GONE; isClickable = false; isFocusable = false }
     setContentView(android.widget.FrameLayout(this).apply {
       addView(web, android.widget.FrameLayout.LayoutParams(-1, -1))
+      addView(border, android.widget.FrameLayout.LayoutParams(-1, -1))
       addView(banner, android.widget.FrameLayout.LayoutParams(-1, -2, android.view.Gravity.TOP))
     })
     web.loadUrl("$ORIGIN/assets/web/index.html")
     if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, OnBackInvokedCallback { back() })
     openedFromNotice(intent)
+    applyPresentation() // before the first frame, so a full-screen alarm shows over the keyguard
   }
 
   @Deprecated("pre-33 back")
@@ -99,129 +112,100 @@ class AlarmActivity : Activity(), Host {
     if (!i.getBooleanExtra(Engine.EXTRA_FULL, false)) i.getStringExtra(Engine.EXTRA_OCC)?.let { Engine.ack(this, it) }
   }
 
-  override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); openedFromNotice(i); refresh() }
-  override fun onResume() { super.onResume(); Engine.arm(this); refresh(); updater.onResume() } // returning from a permission screen re-arms
-  override fun onPause() { Sounds.stopPreview(); updater.onPause(); super.onPause() }
-  private fun refresh() { if (::web.isInitialized) web.evaluateJavascript("window.momRefresh&&momRefresh()", null) }
-  override fun onDestroy() { Sounds.stopPreview(); web.destroy(); super.onDestroy() }
+  // ---- alarm presentation (native, restored on exit) -------------------------------------------------------------
+  /** The occurrence the screen is about: the one in the intent while active, else the highest-stage one. */
+  private fun target(): Entry? {
+    val s = Engine.load(this)
+    return s.byOcc(intent.getStringExtra(Engine.EXTRA_OCC))?.takeIf { it.st.active } ?: s.byOcc(Core.leader(s.occs(), Engine.now())?.id)
+  }
 
-  /** Notification permission (runtime, 33+) then exact-alarm special access (31-32; auto-granted via USE_EXACT_ALARM on 33+). */
-  override fun askPermissions() {
-    if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-    } else if (!Engine.canNotify(this)) {
-      startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
-    } else if (!Engine.canExact(this)) {
-      startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
+  private fun applyPresentation() {
+    val e = target()?.takeIf { it.st.active }
+    if (e == null) return clearPresentation()
+    val d = e.occDef ?: e.live ?: e.def
+    val pr = d.getJSONObject("present"); val sc = d.getJSONObject("screen")
+    val full = intent.getBooleanExtra(Engine.EXTRA_FULL, false)
+    if (full && pr.optBoolean("lockScreen")) setShowWhenLocked(true)
+    if (full && pr.optBoolean("wake")) { setTurnScreenOn(true) }
+    if (pr.optBoolean("wake")) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    window.attributes = window.attributes.apply { screenBrightness = sc.optInt("brightness", 100).coerceIn(1, 100) / 100f }
+    val stage = (Core.stageAt(e.st.occ!!, Engine.now())).coerceIn(0, 3).takeIf { Core.escalates(e.st.occ.cfg) } ?: 0
+    if (sc.optBoolean("border", true)) {
+      border.background = GradientDrawable().apply { setStroke((resources.displayMetrics.density * 10).toInt(), BORDER[stage]); setColor(0) }
+      border.visibility = View.VISIBLE
+      pulse?.cancel()
+      val calm = Engine.load(this).prefs.optBoolean("reducedMotion")
+      if (sc.optBoolean("pulse") && !calm) pulse = ObjectAnimator.ofFloat(border, View.ALPHA, 0.35f, 1f).apply { duration = 1600; repeatCount = ObjectAnimator.INFINITE; repeatMode = ObjectAnimator.REVERSE; start() }
+      else border.alpha = 1f
+    } else border.visibility = View.GONE
+    if (full) Engine.recordDiag(this, "lockScreen", getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked, if (getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) "shown_over_keyguard" else "shown_unlocked")
+  }
+
+  private fun clearPresentation() {
+    pulse?.cancel(); pulse = null
+    border.visibility = View.GONE
+    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    window.attributes = window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+    setShowWhenLocked(false); setTurnScreenOn(false)
+  }
+
+  override fun emit(evt: String) { runOnUiThread { if (::web.isInitialized) web.evaluateJavascript("window.momEvent&&momEvent('$evt')", null) } }
+
+  override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); openedFromNotice(i); refresh() }
+  override fun onResume() { super.onResume(); Engine.arm(this); applyPresentation(); refresh(); updater.onResume() } // returning from a permission screen re-arms
+  override fun onPause() { Audition.stop(); clearPresentation(); updater.onPause(); super.onPause() }
+  private fun refresh() { if (::web.isInitialized) { web.evaluateJavascript("window.momRefresh&&momRefresh()", null); emit("snapshot"); emit("capability"); emit("change") } }
+  override fun onDestroy() { Audition.stop(); clearPresentation(); web.destroy(); super.onDestroy() }
+
+  /** That capability's own grant only: its runtime permission dialog, else its own settings page; nothing for a capability that has neither. */
+  override fun request(cap: String) {
+    val perm = when (cap) {
+      "notify" -> if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null
+      "qr" -> Manifest.permission.CAMERA
+      "motion" -> if (Build.VERSION.SDK_INT >= 29) Manifest.permission.ACTIVITY_RECOGNITION else null
+      else -> null
+    }
+    if (perm != null && Caps.all(this).getJSONObject(cap).getString("state") == "permission" && declared(perm) && checkSelfPermission(perm) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+      requestPermissions(arrayOf(perm), REQ_PERM); return
+    }
+    Caps.intentFor(this, cap)?.let { try { startActivity(it) } catch (e: Exception) { android.util.Log.w("MomAlarm", "no screen for $cap: $e") } }
+  }
+
+  private fun declared(perm: String) = try {
+    @Suppress("DEPRECATION") packageManager.getPackageInfo(packageName, android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions?.contains(perm) == true
+  } catch (_: Exception) { false }
+
+  override fun exportFile(text: String, done: (Boolean) -> Unit) {
+    pendingExport = text to done
+    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE, "moms-2048-reminders.json"), REQ_EXPORT)
+  }
+
+  override fun importFile(done: (String?) -> Unit) {
+    pendingImport = done
+    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQ_IMPORT)
+  }
+
+  @Deprecated("SAF result")
+  override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+    super.onActivityResult(req, res, data)
+    val uri = data?.data
+    if (req == REQ_EXPORT) {
+      val p = pendingExport; pendingExport = null
+      val ok = res == RESULT_OK && uri != null && try { contentResolver.openOutputStream(uri)?.use { it.write(p!!.first.toByteArray()) } != null } catch (_: Exception) { false }
+      p?.second?.invoke(ok)
+    } else if (req == REQ_IMPORT) {
+      val cb = pendingImport; pendingImport = null
+      val text = if (res == RESULT_OK && uri != null) try { contentResolver.openInputStream(uri)?.use { it.readNBytes(Bridge.MAX_TEXT + 1).toString(Charsets.UTF_8) } } catch (_: Exception) { null } else null
+      cb?.invoke(text)
     }
   }
 
-  /** Android 14+: full-screen alarms are a special access the person grants in Settings. */
-  override fun askFullScreen() {
-    if (Build.VERSION.SDK_INT >= 34) startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName")))
-  }
-
-  override fun confirm(title: String, message: String, yes: String, no: String, answer: (Boolean) -> Unit) {
-    var done = false
-    fun once(v: Boolean) { if (!done) { done = true; answer(v) } }
-    AlertDialog.Builder(this).setTitle(title).setMessage(message).setCancelable(false)
-      .setPositiveButton(yes) { _, _ -> once(true) }.setNegativeButton(no) { _, _ -> once(false) }.show()
-  }
+  override fun checkUpdate() { runOnUiThread { updater.check() } }
+  override fun applyUpdate() { runOnUiThread { updater.install() } }
 
   override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) {
     super.onRequestPermissionsResult(code, p, r)
     Engine.arm(this)
-    if (!Engine.canExact(this)) askPermissions() // chain into exact-alarm access
     refresh()
-  }
-}
-
-/** Small versioned bridge. Everything is validated against native state; nothing here can complete an occurrence except a validated solve / task-done. */
-object Bridge {
-  fun handle(c: android.content.Context, raw: String, host: Host, reply: (String) -> Unit) {
-    val id = try { JSONObject(raw).opt("id") } catch (e: Exception) { null }
-    try {
-      val m = JSONObject(raw)
-      if (m.optInt("v") != 1) return reply(err(id, "version"))
-      val occ = if (m.isNull("occId")) null else m.optString("occId")
-      val board = if (m.isNull("boardId")) null else m.optString("boardId")
-      val token = m.optString("token", null)
-      val alarmOk = occ != null && Engine.tokens.valid(token, occ, board)
-      reply(when (m.optString("type")) {
-        "context" -> ok(id, context(c))
-        "persist" -> if (!Engine.tokens.valid(token, occ, board)) err(id, "stale") else {
-          Engine.persist(c, occ, board, m.getString("snapshot"), m.optLong("score"), m.optInt("moves"))
-          ok(id, null)
-        }
-        "ack" -> if (!alarmOk) err(id, "stale") else { Engine.ack(c, occ!!); ok(id, null) } // no context: re-issuing tokens here would stale the live session
-        "solved" -> if (!alarmOk || board == null) err(id, "stale")
-        else if (m.optInt("value") != Cfg.WIN_VALUE || m.optInt("tier") < Cfg.WIN_TIER) err(id, "not2048")
-        else Engine.solved(c, occ!!, board, m.getInt("tier")).let { if (it == Solve.REJECTED) err(id, "rejected") else ok(id, context(c)) }
-        "emergency" -> if (!alarmOk) err(id, "stale") else if (m.optLong("heldMs") < Cfg.EMERGENCY_HOLD_MS) err(id, "hold") else { Engine.emergency(c, occ!!); ok(id, context(c)) }
-        "lost" -> if (!alarmOk || board == null) err(id, "stale") else if (Engine.lost(c, occ!!, board)) ok(id, context(c)) else err(id, "playable")
-        "turnOff" -> when (val r = Engine.turnOff(c)) {
-          is Off.Ok -> ok(id, context(c))
-          is Off.Locked -> locked(id, r.remainingMs)
-          Off.NoReminder -> err(id, "none")
-        }
-        "stage" -> ok(id, JSONObject().put("stage", Engine.stage(Engine.load(c)) + 1).put("unlockAt", Core.offUnlockAt(Engine.load(c))))
-        "arm" -> { arm(c, m, host, id, reply); return }
-        "preview" -> if (Sounds.startPreview(c, m.optString("sound"))) ok(id, null) else err(id, "preview")
-        "previewStop" -> { Sounds.stopPreview(); ok(id, null) }
-        "permissions" -> { host.askPermissions(); ok(id, null) }
-        "fullScreen" -> { host.askFullScreen(); ok(id, null) }
-        else -> err(id, "unknown")
-      })
-    } catch (e: Exception) { reply(err(id, "bad:" + e.javaClass.simpleName)) }
-  }
-
-  /** Setup -> native "Arm this alarm" confirmation (full summary) -> schedule revision saved WITH the confirmation. Cancel changes nothing. */
-  private fun arm(c: android.content.Context, m: JSONObject, host: Host, id: Any?, reply: (String) -> Unit) {
-    val j = m.getJSONObject("cfg")
-    val task = if (j.isNull("task")) null else j.optString("task").trim().ifEmpty { null }
-    val cfg = Config(if (j.isNull("sound")) null else j.optString("sound"), 3, j.optBoolean("followUps"), j.optBoolean("vibrate"),
-      false, j.optBoolean("fullScreen"), task?.take(Cfg.LABEL_MAX))
-    val d = Draft(m.getInt("hour"), m.getInt("minute"), cfg)
-    when (val r = Core.apply(Engine.load(c), d, null, System.currentTimeMillis(), ZoneId.systemDefault())) {
-      is Applied.Ok -> reply(ok(id, context(c))) // unchanged and already confirmed
-      Applied.BadSound -> reply(err(id, "sound"))
-      is Applied.Locked -> reply(locked(id, r.remainingMs))
-      Applied.NeedsConfirm -> {
-        val summary = Core.summary(d) + "\n\n" + Cfg.LONG_NAME
-        host.confirm("Arm this alarm", summary, "Arm this alarm", "Back") { yes ->
-          if (!yes) return@confirm reply(err(id, "cancelled"))
-          val r = Engine.apply(c, d, System.currentTimeMillis())
-          reply(if (r is Applied.Ok) ok(id, context(c)) else if (r is Applied.Locked) locked(id, r.remainingMs) else err(id, "rejected"))
-        }
-      }
-    }
-  }
-
-  private fun ok(id: Any?, ctx: JSONObject?) = JSONObject().put("id", id).put("ok", true).put("ctx", ctx ?: JSONObject.NULL).toString()
-  private fun locked(id: Any?, ms: Long) = JSONObject().put("id", id).put("ok", false).put("err", "locked").put("remainingMs", ms).toString()
-  private fun err(id: Any?, why: String) = JSONObject().put("id", id).put("ok", false).put("err", why).toString()
-
-  private fun cfgJson(g: Config) = JSONObject().put("sound", g.sound ?: JSONObject.NULL).put("intensity", g.intensity).put("followUps", g.followUps)
-    .put("vibrate", g.vibrate).put("fullScreen", g.fullScreen).put("task", g.task ?: JSONObject.NULL)
-
-  private fun context(c: android.content.Context): JSONObject {
-    val s = Engine.load(c)
-    val j = JSONObject().put("tier", Cfg.WIN_TIER).put("value", Cfg.WIN_VALUE).put("schema", Cfg.BOARD_SCHEMA)
-      .put("notify", Engine.canNotify(c)).put("exact", Engine.canExact(c)).put("fullScreenOk", Engine.canFullScreen(c))
-      .put("sounds", JSONArray(Cfg.SOUNDS.map { JSONObject().put("id", it.key).put("name", it.value) }))
-    s.sched?.let {
-      j.put("sched", JSONObject().put("hour", it.hour).put("minute", it.minute).put("armed", it.armed).put("enabled", it.enabled).put("nextDue", it.nextDue)
-        .put("cfg", cfgJson(it.cfg)).put("confirmedAt", it.conf?.takeIf { cf -> cf.cfgRev == it.cfgRev }?.at ?: JSONObject.NULL).put("legacy", it.cfg.sound == null))
-    }
-    val o = s.occ
-    if (s.active && o != null && s.board != null) {
-      j.put("alarm", JSONObject().put("occId", o.id).put("boardId", s.board.id).put("token", Engine.tokens.issue(o.id, s.board.id))
-        .put("snapshot", s.board.snapshot ?: JSONObject.NULL).put("score", s.board.score).put("moves", s.board.moves)
-        .put("task", o.cfg.task ?: JSONObject.NULL))
-    }
-    j.put("stage", Engine.stage(s) + 1).put("unlockAt", Core.offUnlockAt(s)).put("settings", Engine.wantSettings.also { Engine.wantSettings = false })
-    j.put("last", o?.let { JSONObject().put("state", it.state.name).put("reason", it.reason) } ?: JSONObject.NULL)
-    j.put("free", JSONObject().put("token", Engine.tokens.issue(null, null)).put("snapshot", s.free.snapshot ?: JSONObject.NULL).put("score", s.free.score).put("moves", s.free.moves))
-    return j
   }
 }

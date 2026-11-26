@@ -1,65 +1,71 @@
 import {newGame, move, encode, decode, WIN_TIER, WIN_VALUE, SIZE} from './board.js';
 import {mountComputer} from './computer.js';
 
+import {adapter, call, setFallback} from './android-adapter.js';
+
 const $ = id => document.getElementById(id);
 const native = window.MomAlarmNative;
 
-// ---- native bridge: small versioned request/response contract (context, stage, persist, ack, solved, emergency, lost, turnOff, arm, preview, permissions) ----
-const waiting = new Map();
-let seq = 0;
-if (native) native.onmessage = e => { const r = JSON.parse(e.data); waiting.get(r.id)?.(r); waiting.delete(r.id); };
-const call = (type, extra = {}) => new Promise(resolve => {
-  if (!native) return resolve(devStub(type, extra)); // plain-browser preview only
-  const id = ++seq; waiting.set(id, resolve);
-  native.postMessage(JSON.stringify({v: 1, id, type, ...extra}));
-});
-const dev = {sched: null, free: {token: 'dev', snapshot: null, score: 0, moves: 0}};
-const DEV_SOUNDS = [['adhd_air_horn', 'Air Horn'], ['adhd_train_horn', 'Train Horn'], ['adhd_industrial_buzzer', 'Industrial Buzzer'], ['adhd_crash_alarm', 'Crash Alarm']].map(([id, name]) => ({id, name}));
-function devStub(type, m) {
-  if (type === 'stage') return {ok: true, ctx: {stage: 1, unlockAt: 0}};
-  if (type === 'arm') dev.sched = {hour: m.hour, minute: m.minute, armed: true, enabled: true, nextDue: Date.now() + 864e5, cfg: m.cfg, confirmedAt: Date.now(), legacy: false};
+// ---- plain-browser preview only: a tiny in-memory stand-in so the page renders outside the APK ----
+const dev = {free: {token: 'dev', snapshot: null, score: 0, moves: 0}, list: []};
+setFallback((type, m) => {
+  if (type === 'list') return {ok: true, data: dev.list};
+  if (type === 'save') { const r = {...m.reminder, _next: Date.now() + 864e5, _armed: true}; dev.list = [...dev.list.filter(x => x.id !== r.id), r]; return {ok: true, data: {reminder: r}}; }
   if (type === 'persist' && !m.occId) dev.free = {token: 'dev', snapshot: m.snapshot, score: m.score, moves: m.moves};
-  return {ok: true, ctx: {stage: 1, tier: WIN_TIER, value: WIN_VALUE, notify: true, exact: true, fullScreenOk: true, sounds: DEV_SOUNDS, sched: dev.sched, free: dev.free}};
-}
+  return {ok: true, ctx: {stage: 1, tier: WIN_TIER, value: WIN_VALUE, alarms: [], free: dev.free}, data: {}};
+});
+
+const SOUNDS = [['air-horn', 'Air Horn'], ['train-horn', 'Train Horn'], ['buzzer', 'Industrial Buzzer'], ['crash', 'Crash Alarm']];
 
 let ctx = null, mode = 'menu', game = null, sess = null, busy = Promise.resolve(), unlockAt = 0, lw = 300, lh = 260, previewing = null, previewTimer = 0;
+let rems = [], editing = null, caps = {}, sndTouched = false;
 const show = name => { for (const s of ['menu', 'time', 'play']) $(s).hidden = s !== name; };
 const pad = n => String(n).padStart(2, '0');
-
-function paintMenu() {
-  const s = ctx.sched, st = $('status');
-  if (!s) st.textContent = 'No alarm set. Free play is always open.';
-  else {
-    const t = `${pad(s.hour)}:${pad(s.minute)}`;
-    const snd = ctx.sounds?.find(x => x.id === s.cfg?.sound)?.name;
-    st.textContent = !s.enabled ? `Alarm at ${t} is OFF. Open Set alarm and arm it to turn it back on.` : s.legacy ? `Alarm at ${t} runs as silent notices. Open Set alarm to pick a sound and arm it.`
-      : s.armed ? `Armed: daily at ${t}, ${snd || 'no sound'}${s.cfg?.task ? `, \u201C${s.cfg.task}\u201D` : ''}${s.cfg?.followUps ? ', escalating' : ''}.` : `Set for ${t} but NOT armed. Open Set alarm to fix permissions.`;
-  }
-  $('alarmgo').hidden = !ctx.alarm;
-  $('start').textContent = ctx.alarm ? 'Free play' : 'Start';
-}
-
-const onOff = b => b ? 'ON' : 'OFF';
-/** Live permission/arming status. Safe to repaint any time (never touches what the person is editing). */
-function paintTime() {
-  const s = ctx.sched;
-  const why = !ctx.notify ? 'Notifications are blocked.' : !ctx.exact ? 'Exact alarms are not allowed.' : '';
-  $('perm').hidden = !why;
-  $('perms').textContent = `Notifications ${onOff(ctx.notify)} - Exact alarms ${onOff(ctx.exact)} - Full-screen ${onOff(ctx.fullScreenOk)}`;
-  $('fsallow').hidden = !$('fullScreen').checked || ctx.fullScreenOk;
-  paintOff();
-  $('armstate').textContent = !s ? 'Not set yet.' : !s.enabled ? 'Turned off. Review & arm to turn it back on.' : s.legacy ? 'Needs your review: pick a sound and arm it.'
-    : s.armed ? `Armed. Next: ${new Date(s.nextDue).toLocaleString()}` : `Not armed. ${why}`;
-}
-
+const nice = r => r.title || 'Reminder';
 const mmss = ms => { const s = Math.ceil(ms / 1000); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
-/** Turn off alarm: locked (with a countdown) while an escalating occurrence is younger than 9:00 from its due time; native enforces the same rule. */
+
+/** Simple list of reminders (the wordless settings UI replaces this in round 2) + one button per ringing alarm. */
+async function paintMenu() {
+  rems = await adapter.list();
+  const alarms = ctx?.alarms || [];
+  $('status').textContent = rems.length ? '' : 'No reminders yet. Free play is always open.';
+  $('alarms').replaceChildren(...alarms.map(a => {
+    const b = document.createElement('button'); b.type = 'button'; b.id = 'alarm-' + a.occId; b.textContent = `ALARM! ${a.title || 'Reminder'} (stage ${a.stage})`;
+    b.className = 'alarmgo'; b.onclick = () => enter('alarm', a.occId); return b;
+  }));
+  $('rlist').replaceChildren(...rems.map(r => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'alt rem'; b.dataset.id = r.id;
+    const st = !r.enabled ? 'OFF' : !r._live ? 'needs review' : r._armed && r._next ? new Date(r._next).toLocaleString() : 'not armed';
+    b.textContent = `${r.time}  ${nice(r)}  - ${st}`;
+    b.onclick = () => { mode = 'time'; openTime(r.id); show('time'); };
+    return b;
+  }));
+  $('start').textContent = 'Free play';
+}
+
+const onOff = st => st === 'active' ? 'ON' : st === 'unsupported' ? 'n/a' : 'OFF';
+/** Live permission/arming status. Safe to repaint any time (never touches what the person is editing). */
+async function paintTime() {
+  caps = await adapter.capabilities();
+  const bad = ['notify', 'exactAlarm'].find(k => caps[k] && caps[k].state !== 'active');
+  $('perm').hidden = !bad; $('perm').dataset.cap = bad || '';
+  $('perms').textContent = `Notifications ${onOff(caps.notify?.state)} - Exact alarms ${onOff(caps.exactAlarm?.state)} - Full-screen ${onOff(caps.fullScreen?.state)}`;
+  $('fsallow').hidden = !$('fullScreen').checked || caps.fullScreen?.state === 'active';
+  paintOff();
+  const r = editing && rems.find(x => x.id === editing.id);
+  $('armstate').textContent = !r ? 'Not set yet.' : !r.enabled ? 'Turned off.' : !r._live ? 'Needs your review: pick a sound and arm it.'
+    : r._armed ? `Armed. Next: ${r._next ? new Date(r._next).toLocaleString() : 'none'}` : 'Not armed. Check the permissions above.';
+}
+
+/** Turn off / delete: locked (with a countdown) while an escalating occurrence of THIS reminder is younger than 9:00 from its due time; native enforces the same rule. */
 function paintOff() {
-  const s = ctx.sched, left = unlockAt - Date.now();
-  $('off').hidden = !s || !s.enabled;
-  $('off').disabled = left > 0;
-  $('offmsg').textContent = left > 0 ? `Turn off alarm and changing the time unlock in ${mmss(left)}. Emergency stop works any time.` : '';
-  $('emerg2').hidden = !ctx.alarm;
+  const r = editing && rems.find(x => x.id === editing.id);
+  const left = r?._unlockAt ? r._unlockAt - Date.now() : 0;
+  $('off').hidden = !r; $('del').hidden = !r;
+  $('off').textContent = r && !r.enabled ? 'Turn on' : 'Turn off alarm';
+  $('off').disabled = left > 0; $('del').disabled = left > 0;
+  $('offmsg').textContent = left > 0 ? `Turn off, delete and changing the time unlock in ${mmss(left)}. Emergency stop works any time.` : '';
+  $('emerg2').hidden = !ctx?.alarm;
 }
 /** The one in-app logo (menu + game header) always shows the app-wide stage; the countdown ticks with it. */
 function paintLogo(stage) {
@@ -70,31 +76,34 @@ async function tick() {
   const r = await call('stage');
   if (!r.ok) return;
   paintLogo(r.ctx.stage); unlockAt = r.ctx.unlockAt;
-  if (ctx && mode === 'time') paintOff();
+  if (mode === 'time') { rems = await adapter.list(); paintOff(); }
 }
 setInterval(tick, 2000);
 
-/** Fill the form from the armed alarm. A new alarm (or one migrated without a sound) starts with NO sound selected. */
-function openTime() {
-  const s = ctx.sched, c = s?.cfg;
-  $('when').value = s ? `${pad(s.hour)}:${pad(s.minute)}` : '07:00';
-  $('task').value = c?.task || '';
-  $('followUps').checked = !!c?.followUps && !s?.legacy;
-  $('vibrate').checked = !!c?.vibrate; $('fullScreen').checked = !!c?.fullScreen;
+/** Fill the form from the reminder (or a blank one). A new reminder starts with NO sound selected. */
+function openTime(id) {
+  editing = id ? JSON.parse(JSON.stringify(rems.find(x => x.id === id))) : {};
+  const e = editing, st = e.sound?.stage || ['', '', '', ''];
+  const same = st.every(x => x && x === st[0]);
+  sndTouched = false; $('review').hidden = true;
+  $('when').value = e.time || '07:00';
+  $('task').value = e.title || '';
+  $('followUps').checked = e.escalate ?? true;
+  $('vibrate').checked = !!e.vibrate && e.vibrate.pattern !== 'off'; $('fullScreen').checked = e.present?.fullScreen ?? true;
   const box = $('sounds');
   box.querySelectorAll('.snd').forEach(n => n.remove());
-  for (const x of ctx.sounds || []) {
+  for (const [sid, name] of SOUNDS) {
     const row = document.createElement('div'); row.className = 'snd';
     const lab = document.createElement('label');
-    const r = document.createElement('input'); r.type = 'radio'; r.name = 'snd'; r.value = x.id; r.checked = x.id === c?.sound;
-    r.onchange = () => { stopPreview(); $('save').disabled = false; };
-    lab.append(r, ' ' + x.name);
-    const pv = document.createElement('button'); pv.type = 'button'; pv.className = 'alt'; pv.textContent = '\u25B6'; pv.dataset.id = x.id;
-    pv.setAttribute('aria-label', `Preview ${x.name}`);
-    pv.onclick = () => togglePreview(x.id);
+    const r = document.createElement('input'); r.type = 'radio'; r.name = 'snd'; r.value = sid; r.checked = same && sid === st[0];
+    r.onchange = () => { sndTouched = true; stopPreview(); $('save').disabled = false; };
+    lab.append(r, ' ' + name);
+    const pv = document.createElement('button'); pv.type = 'button'; pv.className = 'alt'; pv.textContent = '▶'; pv.dataset.id = sid;
+    pv.setAttribute('aria-label', `Preview ${name}`);
+    pv.onclick = () => togglePreview(sid);
     row.append(lab, pv); box.append(row);
   }
-  $('save').disabled = !c?.sound;
+  $('save').disabled = !st.every(x => x);
   paintTime();
 }
 
@@ -103,34 +112,34 @@ async function togglePreview(id) {
   const same = previewing === id;
   await stopPreview();
   if (same) return;
-  const r = await call('preview', {sound: id});
-  if (!r.ok) return;
+  await adapter.audition('sound', id);
   previewing = id;
-  document.querySelector(`#sounds button[data-id="${id}"]`).textContent = '\u25A0';
+  document.querySelector(`#sounds button[data-id="${id}"]`).textContent = '■';
   previewTimer = setTimeout(stopPreview, 8000); // longest clip is 7.4 s; native also stops on pause
 }
 async function stopPreview() {
   clearTimeout(previewTimer);
-  if (previewing) { previewing = null; document.querySelectorAll('#sounds button').forEach(b => { b.textContent = '\u25B6'; }); await call('previewStop'); }
+  if (previewing) { previewing = null; document.querySelectorAll('#sounds button').forEach(b => { b.textContent = '▶'; }); await adapter.stopAudition(); }
 }
 
-async function refreshCtx() {
-  const r = await call('context');
+async function refreshCtx(occ) {
+  const r = await call('context', occ ? {occId: occ} : {});
   if (r.ok) { ctx = r.ctx; unlockAt = ctx.unlockAt || 0; paintLogo(ctx.stage || 1); }
   return ctx;
 }
 
 /** Called by native on resume / notification tap / permission return. An active alarm always wins over free play (free state is already persisted). */
 window.momRefresh = async () => {
-  await refreshCtx();
-  // Every context call re-issues native tokens: keep the live session on the fresh one, or its next persist/solve would be rejected as stale.
+  await refreshCtx(mode === 'alarm' ? sess?.occId : null);
+  // Every context call re-issues the token of the alarm shown: keep the live session on the fresh one, or its next persist/solve would be rejected as stale.
   if (mode === 'alarm' && ctx.alarm && sess?.boardId === ctx.alarm.boardId) sess.token = ctx.alarm.token;
   else if (mode === 'free') sess.token = ctx.free.token;
-  if (ctx.settings) { mode = 'time'; openTime(); return show('time'); } // the stage 4 "Reminder settings" action
+  if (ctx.settings) { mode = 'menu'; await paintMenu(); return show('menu'); } // the stage 4 "Reminder settings" action
   if (ctx.alarm && mode !== 'alarm' && mode !== 'won') return enter('alarm');
   if (!ctx.alarm && mode === 'alarm') { $('msg').textContent = ''; return goMenu(); }
   if (mode === 'menu') paintMenu(); else if (mode === 'time') paintTime(); else if (mode === 'alarm') paintActs();
 };
+window.momPlay = occ => { if (occ) enter('alarm', occ); else enter('free'); };
 window.momBack = () => { if (mode === 'menu') return false; goMenu(); return true; };
 
 function goMenu() { stopPreview(); mode = 'menu'; paintMenu(); show('menu'); }
@@ -148,8 +157,8 @@ function persist() {
   return busy;
 }
 
-async function enter(kind) {
-  if (!ctx) await refreshCtx();
+async function enter(kind, occ) {
+  if (!ctx || occ) await refreshCtx(occ);
   const src = kind === 'alarm' ? ctx.alarm : ctx.free;
   if (!src) return goMenu();
   mode = kind;
@@ -220,12 +229,12 @@ addEventListener('keydown', e => {
 });
 
 $('start').onclick = () => enter('free');
-$('alarmgo').onclick = () => enter('alarm');
 $('setalarm').onclick = () => { mode = 'time'; openTime(); show('time'); };
 $('timeback').onclick = goMenu;
 $('playback').onclick = goMenu; // leaving never completes anything
-$('perm').onclick = () => call('permissions');
-$('fsallow').onclick = () => call('fullScreen');
+$('perm').onclick = async () => { await adapter.request($('perm').dataset.cap || 'notify'); };
+$('fsallow').onclick = () => adapter.request('fullScreen');
+adapter.on('capability', () => { if (mode === 'time') paintTime(); });
 $('fullScreen').onchange = () => paintTime();
 let acked = true;
 $('screen').addEventListener('pointerdown', () => { // a touch on the alarm screen = you are looking at it. A full-screen launch alone is not.
@@ -244,31 +253,58 @@ function holdToStop(btn) {
       const a = ctx?.alarm;
       if (!a) return;
       const r = await call('emergency', {occId: a.occId, boardId: a.boardId, token: a.token, heldMs: held});
-      if (r.ok) { ctx = r.ctx; unlockAt = 0; goMenu(); $('status').textContent = 'Emergency stop: this reminder was ended. Tomorrow is still scheduled.'; } else window.momRefresh();
+      if (r.ok) { ctx = r.ctx; unlockAt = 0; goMenu(); $('status').textContent = 'Emergency stop: this reminder was ended. Its next occurrence is still scheduled.'; } else window.momRefresh();
     }, 100);
   });
   for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, cancel);
 }
 holdToStop($('stop')); holdToStop($('emerg2'));
 $('off').onclick = async () => {
-  const r = await call('turnOff');
-  if (r.ok) { ctx = r.ctx; unlockAt = 0; goMenu(); $('status').textContent = 'Alarm turned off. Your reminder text is kept; arm it again any time.'; }
-  else if (r.err === 'locked') { unlockAt = Date.now() + r.remainingMs; paintOff(); }
-  else window.momRefresh();
+  const r = editing?.id && rems.find(x => x.id === editing.id);
+  if (!r) return;
+  const x = await adapter.setEnabled(r.id, !r.enabled);
+  if (x.ok) { goMenu(); $('status').textContent = r.enabled ? 'Alarm turned off. Your reminder is kept; turn it on any time.' : 'Alarm turned on.'; }
+  else if (x.error === 'locked') { rems = await adapter.list(); paintOff(); }
 };
-$('save').onclick = async () => {
-  const [h, m] = $('when').value.split(':').map(Number);
-  const sound = document.querySelector('#sounds input:checked')?.value;
-  if (!Number.isInteger(h) || !Number.isInteger(m) || !sound) return; // a sound is always an active choice
+$('del').onclick = async () => {
+  const r = editing?.id && rems.find(x => x.id === editing.id);
+  if (!r) return;
+  const x = await adapter.remove(r.id);
+  if (x.ok) goMenu(); else if (x.error === 'locked') { rems = await adapter.list(); paintOff(); }
+};
+
+/** The reminder record the form describes, built on the one being edited so fields this simple UI does not show are preserved. */
+function formRecord() {
+  const base = editing || {}, r = {...base};
+  for (const k of Object.keys(r)) if (k.startsWith('_')) delete r[k];
+  const pick = document.querySelector('#sounds input:checked')?.value;
+  r.time = $('when').value; r.title = $('task').value.trim(); r.escalate = $('followUps').checked;
+  r.sound = {...(base.sound || {}), stage: sndTouched || !base.sound ? [pick, pick, pick, pick] : base.sound.stage};
+  const vp = base.vibrate?.pattern && base.vibrate.pattern !== 'off' ? base.vibrate.pattern : 'pulse';
+  r.vibrate = {strength: 100, ...(base.vibrate || {}), pattern: $('vibrate').checked ? vp : 'off'};
+  r.present = {...(base.present || {}), fullScreen: $('fullScreen').checked};
+  r.rev = (base.rev || 0) + 1;
+  return r;
+}
+$('save').onclick = async () => { // step 1: review. Nothing is saved or armed until the person confirms THIS revision.
+  const r = formRecord();
+  if (!/^\d\d:\d\d$/.test(r.time) || !r.sound.stage.every(x => x)) return; // a sound is always an active choice
   await stopPreview();
-  const cfg = {sound, followUps: $('followUps').checked, vibrate: $('vibrate').checked,
-    fullScreen: $('fullScreen').checked, task: $('task').value.trim() || null};
-  const r = await call('arm', {hour: h, minute: m, cfg}); // native shows the full "Arm this alarm" summary; Back changes nothing
-  if (r.ok) ctx = r.ctx;
-  else if (r.err === 'locked') { unlockAt = Date.now() + r.remainingMs; $('armstate').textContent = `The time can't change yet: it unlocks in ${mmss(r.remainingMs)}.`; paintOff(); return; }
-  else $('armstate').textContent = r.err === 'cancelled' ? 'Not armed. Nothing changed.' : 'Could not arm that.';
-  if (r.ok) paintTime();
-  if (r.ok && (!ctx.notify || !ctx.exact)) call('permissions'); // permission flow starts right after the first arm
+  const names = Object.fromEntries(SOUNDS);
+  $('sum').textContent = [`Time: ${r.time}, repeats ${r.recur?.kind || 'daily'} (device time)`, `Reminder text: ${r.title || 'none (shows as "Your reminder")'}`, `Sound: ${names[r.sound.stage[0]]}`,
+    r.escalate ? 'Escalating alerts: ON (due time, then 5 min, 3 min, 1 min, then every 30 s until you finish a game of 2048). Turn off and changing the time stay locked for the first 9 min; Emergency stop (hold ~3 s) always works.' : 'Escalating alerts: off (one notice only)',
+    `Vibration: ${r.vibrate.pattern === 'off' ? 'off' : 'ON'}`, `Full-screen alarm: ${r.present.fullScreen ? 'ON' : 'off'}`].join('\n');
+  $('review').hidden = false; $('review').dataset.rec = JSON.stringify(r);
+};
+$('revback').onclick = () => { $('review').hidden = true; };
+$('confirm').onclick = async () => { // step 2: the confirmation travels with the record (confirmed.rev == rev)
+  const r = JSON.parse($('review').dataset.rec);
+  r.confirmed = {rev: r.rev, at: Date.now()};
+  const x = await adapter.save(r);
+  $('review').hidden = true;
+  if (x.ok) { editing = x.reminder; rems = await adapter.list(); paintTime(); const c = await adapter.capabilities(); if (c.notify?.state !== 'active') adapter.request('notify'); else if (c.exactAlarm?.state !== 'active') adapter.request('exactAlarm'); }
+  else if (x.error === 'locked') { $('armstate').textContent = `The time can't change yet: it unlocks in ${mmss(x.remainingMs)}.`; rems = await adapter.list(); paintOff(); }
+  else $('armstate').textContent = `Could not save that${x.field ? ' (' + x.field + ')' : ''}.`;
 };
 
 function size(w, h) { lw = w; lh = h; relayout(); }
@@ -278,6 +314,6 @@ function relayout() { // the Stop / Task done row costs board height only while 
 function boot() {
   $('app').style.setProperty('--bs', '150px');
   mountComputer($('stage'), $('screen'), $('glass'), (lw, lh) => size(lw, lh)).then(r => { if (!r.ok) { document.body.classList.add('flat'); size(300, 260); } });
-  refreshCtx().then(() => { if (ctx.settings) { mode = 'time'; openTime(); show('time'); } else ctx.alarm ? enter('alarm') : goMenu(); });
+  refreshCtx().then(() => { if (ctx.alarm) enter('alarm'); else goMenu(); });
 }
 boot();

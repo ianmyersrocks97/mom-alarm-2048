@@ -15,23 +15,25 @@
     <section id="menu">
       <h1><img class="logo" alt="Reminder stage 1 of 4" src="stage/stage1.png"> MOM's: 2048 Reminder</h1>
       <p id="status" role="status"></p>
-      <button id="alarmgo" type="button" hidden>ALARM! Solve 2048</button>
-      <button id="start" type="button">Start</button>
-      <button id="setalarm" class="alt" type="button">Set alarm</button>
+      <div id="alarms" class="col"></div>
+      <div id="rlist" class="col"></div>
+      <button id="start" type="button">Free play</button>
+      <button id="setalarm" class="alt" type="button">Add reminder</button>
     </section>
     <section id="time" hidden>
-      <h2>Set alarm</h2>
+      <h2>Reminder</h2>
       <label>Wake time <input id="when" type="time" value="07:00"></label>
       <label>Reminder text <input id="task" type="text" maxlength="500" placeholder="e.g. Call Alex" autocomplete="off"></label>
       <fieldset id="sounds"><legend>Sound (pick one, tap &#9654; to hear it)</legend></fieldset>
       <label><input id="followUps" type="checkbox"> Escalating alerts (at the due time, then after 5 min, 3 min, 1 min, then every 30 s)</label>
       <label><input id="vibrate" type="checkbox"> Vibration</label>
       <label><input id="fullScreen" type="checkbox"> Full-screen alarm <button id="fsallow" class="alt tiny" type="button" hidden>Allow</button></label>
-      <p class="dim">Repeats daily at this device-local time. A finished game of 2048 (a win, or a board with no moves left) dismisses that day's reminder. Every change asks you to Arm this alarm.</p>
+      <p class="dim">Repeats as set (device time). A finished game of 2048 (a win, or a board with no moves left) dismisses that day's reminder. Every change asks you to Arm this alarm.</p>
       <p id="perms" class="dim" role="status"></p>
       <p id="armstate" role="status"></p>
+      <div id="review" hidden><pre id="sum"></pre><div class="row"><button id="confirm" type="button">Arm this alarm</button><button id="revback" class="alt" type="button">Back</button></div></div>
       <div class="row"><button id="save" type="button" disabled>Review &amp; arm</button><button id="perm" class="alt" type="button" hidden>Allow</button><button id="timeback" class="alt" type="button">Back</button></div>
-      <div class="row"><button id="off" class="alt" type="button" hidden>Turn off alarm</button><button id="emerg2" class="alt hold" type="button" hidden>Emergency stop (hold 3 s)</button></div>
+      <div class="row"><button id="off" class="alt" type="button" hidden>Turn off alarm</button><button id="del" class="alt" type="button" hidden>Delete</button><button id="emerg2" class="alt hold" type="button" hidden>Emergency stop (hold 3 s)</button></div>
       <p id="offmsg" class="dim" role="status"></p>
     </section>
     <section id="play" hidden>

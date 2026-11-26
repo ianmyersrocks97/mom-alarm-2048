@@ -12,7 +12,11 @@ p{margin:0}.dim{font-size:11px;opacity:.8}
 button{min-height:44px;padding:6px 12px;font:inherit;font-weight:700;color:#2a0a44;background:#ffd36e;border:0;border-radius:8px;cursor:pointer}
 button.alt{background:#3a2d52;color:#e3b3ff;border:1px solid #6b5890}
 button[hidden],.row[hidden]{display:none}
-#alarmgo{background:#e04b6a;color:#fff}
+.alarmgo{background:#e04b6a;color:#fff}
+.col{display:flex;flex-direction:column;gap:4px}.col:empty{display:none}
+#menu{overflow-y:auto;touch-action:pan-y;justify-content:flex-start}#menu>*{flex:none}
+#sum{margin:0;white-space:pre-wrap;font:11px/1.3 ui-monospace,monospace}
+button.rem{text-align:left;font-weight:400;min-height:36px}
 .row{display:flex;gap:6px;flex-wrap:wrap}
 label{display:flex;gap:8px;align-items:center}
 #time{overflow-y:auto;touch-action:pan-y;justify-content:flex-start}

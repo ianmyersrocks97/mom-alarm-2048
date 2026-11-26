@@ -27,6 +27,10 @@ object Cfg {
   const val FALLBACK_SOUND = "adhd_air_horn"
   const val LONG_NAME = "MOM's: 2048 Reminder"
 
+  /** Occurrence / board id for reminder [rem]. The migrated 0.3.0 reminder ("daily") keeps its old `occ-<due>` ids so a running occurrence survives the upgrade. */
+  fun occId(rem: String, due: Long) = if (rem == "daily") "occ-$due" else "occ-$rem-$due"
+  fun boardId(rem: String, due: Long) = if (rem == "daily") "b1-$due" else "b1-$rem-$due"
+
   /** Offset of escalation slot [n] from activation. */
   fun offsetMs(n: Int): Long = if (n < STAGES_S.size) STAGES_S[n] * 1000 else STAGES_S.last() * 1000 + (n - STAGES_S.size + 1) * FOLLOW_MS
   /** Last slot whose offset is <= [elapsed]. */
@@ -245,11 +249,11 @@ object Core {
    * text needs [confirmedAt] (the "Arm this alarm" tap); it is saved with the new config revision and re-enables a reminder turned off in
    * Settings. Changing the time/config only affects FUTURE scheduling; an active occurrence is never touched. Bumping rev kills the old alarm intent.
    */
-  fun apply(s: State, d: Draft, confirmedAt: Long?, now: Long, zone: ZoneId): Applied {
+  fun apply(s: State, d: Draft, confirmedAt: Long?, now: Long, zone: ZoneId, id: String = "daily", allowNoSound: Boolean = false): Applied {
     require(d.hour in 0..23 && d.minute in 0..59)
     val old = s.sched
     if (old != null && old.enabled && old.hour == d.hour && old.minute == d.minute && old.cfg == d.cfg && old.conf != null) return Applied.Ok(s, false)
-    if (d.cfg.sound !in Cfg.SOUNDS || d.cfg.intensity !in 1..3) return Applied.BadSound
+    if ((d.cfg.sound == null && !allowNoSound) || (d.cfg.sound != null && d.cfg.sound !in Cfg.SOUNDS) || d.cfg.intensity !in 1..3) return Applied.BadSound // allowNoSound: an unconfirmed (0.3.0-migrated) reminder keeps its silent notices
     val act = s.occ?.takeIf { it.state == OccState.ACTIVE && escalates(it.cfg) }
     val timeChanged = old != null && (old.hour != d.hour || old.minute != d.minute)
     if (act != null && timeChanged) {
@@ -259,7 +263,7 @@ object Core {
     if (confirmedAt == null) return Applied.NeedsConfirm
     val c = d.cfg.copy(task = d.cfg.task?.trim()?.take(Cfg.LABEL_MAX)?.ifEmpty { null })
     val cfgRev = (old?.cfgRev ?: 0) + 1
-    val sched = Schedule(old?.id ?: "daily", d.hour, d.minute, (old?.rev ?: 0) + 1, nextDue(now, d.hour, d.minute, zone), old?.armed ?: false,
+    val sched = Schedule(old?.id ?: id, d.hour, d.minute, (old?.rev ?: 0) + 1, nextDue(now, d.hour, d.minute, zone), old?.armed ?: false,
       "daily", c, cfgRev, Confirmation(cfgRev, confirmedAt, summary(d.copy(cfg = c))), true)
     val next = s.copy(sched = sched)
     // From T0+540 s a saved NEW time ends the current occurrence (queued callbacks die with the generation bump); the reminder stays enabled at the new time.
@@ -287,7 +291,7 @@ object Core {
     if (missed(s0, now)) {
       val due = s0.sched!!.nextDue
       s = if (now - due > Cfg.LATE_FIRE_MS) {
-        if (s.active) s else s.copy(occ = Occurrence("occ-$due", due, sc.rev, OccState.MISSED, now, 0, sc.cfg, false, "MISSED_WHILE_OFF"))
+        if (s.active) s else s.copy(occ = Occurrence(Cfg.occId(sc.id, due), due, sc.rev, OccState.MISSED, now, 0, sc.cfg, false, "MISSED_WHILE_OFF"))
       } else onDaily(s.copy(sched = sc.copy(nextDue = due)), sc.rev, due, now, zone) ?: s
     }
     if (!s.active || s.ses.state == AlertState.SILENCED) return s
@@ -295,7 +299,7 @@ object Core {
   }
 
   /** True when the stored due time passed while we could not run (powered off / force stopped); the engine fires it once. */
-  fun missed(s: State, now: Long) = s.sched?.let { it.enabled && it.nextDue <= now } == true
+  fun missed(s: State, now: Long) = s.sched?.let { it.enabled && it.nextDue in 1..now } == true
 
   /** Daily alarm fired. Null = stale callback or reminder turned off, ignore. Coalesces into an already-active occurrence. */
   fun onDaily(s: State, rev: Int, due: Long, now: Long, zone: ZoneId): State? {
@@ -306,9 +310,9 @@ object Core {
     if (s.active) return moved
     val n = s.ses.generation + 1
     return moved.copy(
-      occ = Occurrence("occ-$due", due, rev, OccState.ACTIVE, now, 0, sc.cfg, false, ""),
-      board = Board("b1-$due", null, 0, 0),
-      ses = AlertSession("occ-$due", AlertState.READY, 0, 0, 0, now, n, emptyList(), 0, -1, false),
+      occ = Occurrence(Cfg.occId(sc.id, due), due, rev, OccState.ACTIVE, now, 0, sc.cfg, false, ""),
+      board = Board(Cfg.boardId(sc.id, due), null, 0, 0),
+      ses = AlertSession(Cfg.occId(sc.id, due), AlertState.READY, 0, 0, 0, now, n, emptyList(), 0, -1, false),
       deliveries = s.deliveries.takeLast(Cfg.MAX_DELIVERIES - 1),
     )
   }
@@ -392,6 +396,16 @@ object Core {
   /** When Turn off unlocks for the active occurrence (epoch ms), or 0 when nothing is locked. */
   fun offUnlockAt(s: State): Long = s.occ?.takeIf { it.state == OccState.ACTIVE && escalates(it.cfg) }?.let { it.due + Cfg.OFF_LOCK_MS } ?: 0L
 
+  /** Re-enable a reminder turned off (revision bumped so stale alarm intents die). Caller recomputes nextDue. */
+  fun enable(s: State): State = s.sched?.let { s.copy(sched = it.copy(enabled = true, rev = it.rev + 1)) } ?: s
+
+  /** An optional alternative exit (QR/NFC/motion proof, validated by the caller) ends THIS occurrence as "checkin". The 2048 win/loss and emergency exits are untouched. */
+  fun checkIn(s: State, occId: String, now: Long): State {
+    val o = s.occ ?: return s
+    if (o.state != OccState.ACTIVE || o.id != occId) return s
+    return close(s, o.copy(state = OccState.COMPLETED, completedAt = now, reason = "CHECKIN"))
+  }
+
   /** The ring session ended on its own (finished / safety stop / playback failure). */
   fun ringEnded(s: State, occId: String, gen: Int) = if (s.ses.occId == occId && s.ses.generation == gen) s.copy(ses = s.ses.copy(soundOn = false)) else s
 
@@ -451,7 +465,7 @@ class Tokens(private val rnd: SecureRandom = SecureRandom()) {
     val b = ByteArray(16)
     rnd.nextBytes(b)
     val t = b.joinToString("") { "%02x".format(it) }
-    live.values.removeAll { it.startsWith("free|") == (occId == null) } // one live token per kind (alarm / free play)
+    live.values.removeAll { it.startsWith("${occId ?: "free"}|") } // one live token per occurrence (and one for free play)
     live[t] = "${occId ?: "free"}|${boardId ?: "free"}"
     return t
   }
