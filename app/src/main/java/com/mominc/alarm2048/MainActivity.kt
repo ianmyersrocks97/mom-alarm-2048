@@ -80,6 +80,7 @@ class AlarmActivity : Activity(), Host {
     if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true) // debug builds only
     web = WebView(this).apply {
       settings.javaScriptEnabled = true
+      settings.domStorageEnabled = true   // web-only prefs (default alarm game, per-attempt game rounds, 2048 colours); every read falls back safely when storage is unavailable (Direct Boot)
       settings.allowFileAccess = false
       settings.allowContentAccess = false
       settings.blockNetworkLoads = true
