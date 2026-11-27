@@ -21,6 +21,7 @@ setFallback((type, m) => {
 let ctx = null, mode = 'menu', game = null, sess = null, busy = Promise.resolve(), unlockAt = 0, lw = 300, lh = 260, leftPlayAt = 0, settingsUi = null, gc = null, comp = null, repT = 0, repI = 0;
 const stopRepeat = () => { clearTimeout(repT); clearInterval(repI); repT = repI = 0; };
 let gid = '2048', swc = null;   // the attempt's game; 2048 is the default and the fallback
+const FREE = 'free', roundKey = () => mode === 'alarm' ? sess?.boardId : FREE;   // free play's rounds key (never an alarm attempt)
 const syncKeys = () => { const play = !$('play').hidden; comp?.setKeys?.(!play && !!settingsUi?.canTab(-1), !play && !!settingsUi?.canTab(1)); };
 
 /**
@@ -30,7 +31,7 @@ const syncKeys = () => { const play = !$('play').hidden; comp?.setKeys?.(!play &
 const show = name => { const play = name === 'play'; $('play').hidden = !play; $('settings').classList.toggle('playing', play); settingsUi?.setPlaying(play); syncKeys(); if (!play) { gc?.close(); gp.close(); } relayout(); };   // one CRT: the reminders app, or the 2048 board over it
 
 /** Extra alarm games (brick, pong, ...): board area only. Terminal results go to native `gameDone`, which re-judges from finalState. */
-const view = g => { gid = g; $('board').hidden = g !== '2048'; $('gbox').hidden = g === '2048'; $('play').classList.toggle('gm', g !== '2048'); if (g !== '2048') { gc?.close(); $('score').textContent = ''; } swc?.hide(mode !== 'alarm'); };
+const view = g => { gid = g; $('board').hidden = g !== '2048'; $('gbox').hidden = g === '2048'; $('play').classList.toggle('gm', g !== '2048'); gc?.close(); gc?.setGame(g); if (g !== '2048') $('score').textContent = ''; };   // the colour drawer follows the game on show
 const finishPlayed = async r => {
   if (mode !== 'alarm' || !sess?.boardId) return false;
   const res = await call('gameDone', {occId: sess.occId, boardId: sess.boardId, token: sess.token, roundId: r.roundId, gameId: r.gameId, rulesVersion: r.rulesVersion, outcome: r.outcome, finalState: r.finalState});
@@ -38,7 +39,7 @@ const finishPlayed = async r => {
   if (res.err === 'stale') window.momRefresh();   // rejected/stale: the alarm keeps ringing and the game stays up
   return false;
 };
-const gp = createGamePlay({box: $('gbox'), isLive: k => k === sess?.boardId, onResult: finishPlayed, onFallback: () => { if (mode === 'alarm') open2048(); }});
+const gp = createGamePlay({box: $('gbox'), isLive: k => k === FREE || k === sess?.boardId, onResult: finishPlayed, onFallback: () => { if (mode === 'alarm' || mode === 'free') open2048(); }});
 
 /** The one in-app logo (game header) always shows the app-wide stage. */
 function paintLogo(stage) {
@@ -99,7 +100,7 @@ async function enter(kind, occ) {
   const g = kind === 'alarm' ? gp.gameFor(sess.boardId, getChoice()) : '2048';
   if (g === '2048') await open2048(); else playGame(g);
 }
-const playGame = g => { view(g); paintActs(); gp.open(sess.boardId, g); };
+const playGame = g => { view(g); paintActs(); gp.open(roundKey(), g); };
 /** The 2048 board for this attempt (its own persisted board). Also the fallback when a game fails to load: never a fake loss. */
 async function open2048() {
   gp.close();
@@ -212,11 +213,13 @@ for (const [k, d] of [['prev', -1], ['next', 1]]) {
 addEventListener('blur', stopRepeat);
 function boot() {
   $('app').style.setProperty('--bs', '150px');
-  gc = mountGameColors($('play'));
+  gc = mountGameColors($('play'), {onToggle: o => { if (gid !== '2048') o ? gp.pause() : gp.resume(); }});   // real-time games hold still while the drawer is open
+  $('play').addEventListener('gc-change', () => gp.refresh());                                           // a swatch repaints a paused / idle game at once
   swc = mountSwitch($('play').querySelector('header'), {current: () => gid, onPick: g => {   // in-play switch: stage, deadline and ringing are untouched; the old round is destroyed (its callbacks go stale)
-    if (mode !== 'alarm' || !sess?.boardId || g === gid) return;
-    if (g === '2048') { gp.setGame(sess.boardId, '2048'); open2048(); } else playGame(g);
-  }}); swc.hide(true);   // game-only colour panel: rail/handle + drawer inside the glass
+    const k = (mode === 'alarm' || mode === 'free') && roundKey();   // free play: a fixed key, never an alarm
+    if (!k || g === gid) return;
+    if (g === '2048') { gp.setGame(k, '2048'); open2048(); } else playGame(g);
+  }});   // game-only colour panel: rail/handle + drawer inside the glass
   $('play').addEventListener('click', e => { const k = e.target.closest?.('.gc-root [data-k]')?.dataset.k; if (k) settingsUi?.say(k); }, true);   // MOM's subtitle for each colour control
   mountComputer($('stage'), {crt: $('crt'), up: keyEl('up'), down: keyEl('down'), prev: keyEl('prev'), next: keyEl('next')}, ({crt}) => size(crt.w, crt.h))
     .then(r => { comp = r; if (!r.ok) { document.body.classList.add('flat'); size(300, 260); } syncKeys(); });

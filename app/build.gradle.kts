@@ -1,4 +1,4 @@
-plugins { id("com.android.application") }
+﻿plugins { id("com.android.application") }
 
 android {
   namespace = "com.mominc.alarm2048"
@@ -7,8 +7,8 @@ android {
     applicationId = "com.mominc.alarm2048"
     minSdk = 29
     targetSdk = 37
-    versionCode = 7
-    versionName = "0.7.0"
+    versionCode = 8
+    versionName = "0.8.0"
   }
   buildTypes {
     release { isMinifyEnabled = false } // unsigned; release signing unresolved, see docs/BUILD.md

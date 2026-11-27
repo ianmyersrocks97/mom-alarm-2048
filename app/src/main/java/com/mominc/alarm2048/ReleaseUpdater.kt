@@ -96,6 +96,8 @@ class ReleaseUpdater(
   private val onOffer: (ReleaseLogic.Entry) -> Unit,
   /** Progress / error text for the card. Main thread. */
   private val onMessage: (String) -> Unit,
+  /** Download percent 0..100 for the centre battery. Main thread. */
+  private val onProgress: (Int) -> Unit = {},
 ) {
   private val ctx = context.applicationContext
   private val ui = Handler(Looper.getMainLooper())
@@ -199,8 +201,9 @@ class ReleaseUpdater(
     val c = open(url)
     try {
       if (c.responseCode != 200) throw IllegalStateException("HTTP ${c.responseCode}")
-      c.inputStream.use { i -> to.outputStream().use { o -> val b = ByteArray(64 * 1024); var total = 0L
-        while (true) { val n = i.read(b); if (n < 0) break; total += n; if (total > expected) throw IllegalStateException("larger than manifest size"); o.write(b, 0, n) } } }
+      c.inputStream.use { i -> to.outputStream().use { o -> val b = ByteArray(64 * 1024); var total = 0L; var shown = -1
+        while (true) { val n = i.read(b); if (n < 0) break; total += n; if (total > expected) throw IllegalStateException("larger than manifest size"); o.write(b, 0, n)
+          val pc = (total * 100 / expected.coerceAtLeast(1)).toInt(); if (pc != shown) { shown = pc; ui.post { onProgress(pc) } } } } }
     } finally { c.disconnect() }
   }
 

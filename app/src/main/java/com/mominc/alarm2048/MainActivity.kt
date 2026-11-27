@@ -57,9 +57,16 @@ class AlarmActivity : Activity(), Host {
       onOffer = { e -> Updates.phase = "available"; Updates.version = e.versionName; showBanner("Update available (v${e.versionName}). Tap to install.") { updater.install() } },
       onMessage = {
         Updates.phase = when { it.startsWith("Downloading") -> "downloading"; it.startsWith("Update failed") -> "error"; it.contains("ready") -> "ready"; else -> Updates.phase }
-        showBanner(it, null)
-      })
+        // download progress + failures = the centre battery (every app update shows as one); prompts stay on the small banner
+        when {
+          it.startsWith("Downloading") -> { banner.visibility = View.GONE; battery.show(0) }
+          it.startsWith("Update failed") || it.startsWith("Install") -> { banner.visibility = View.GONE; battery.fail(it) }
+          else -> { battery.hide(); showBanner(it, null) }
+        }
+      },
+      onProgress = { battery.show(it) })
   }
+  private lateinit var battery: UpdateBattery
 
   /** Small non-blocking card over the web UI; a tap runs [tap] (the install), otherwise it only informs. */
   private fun showBanner(text: String, tap: (() -> Unit)?) {
@@ -111,6 +118,8 @@ class AlarmActivity : Activity(), Host {
       addView(web, android.widget.FrameLayout.LayoutParams(-1, -1))
       addView(border, android.widget.FrameLayout.LayoutParams(-1, -1))
       addView(banner, android.widget.FrameLayout.LayoutParams(-1, -2, android.view.Gravity.TOP))
+      battery = UpdateBattery(this@AlarmActivity)
+      addView(battery, android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER))
     })
     web.loadUrl("$ORIGIN/assets/web/index.html")
     if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, OnBackInvokedCallback { back() })
