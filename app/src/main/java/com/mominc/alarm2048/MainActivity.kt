@@ -169,6 +169,8 @@ class AlarmActivity : Activity(), Host {
   override fun emit(evt: String) { runOnUiThread { if (::web.isInitialized) web.evaluateJavascript("window.momEvent&&momEvent('$evt')", null) } }
 
   override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); openedFromNotice(i); refresh() }
+  override fun onStart() { super.onStart(); StageIcons.visible = true }
+  override fun onStop() { StageIcons.visible = false; StageIcons.flush(this); super.onStop() }
   override fun onResume() { super.onResume(); Engine.arm(this); applyPresentation(); refresh(); updater.onResume() } // returning from a permission screen re-arms
   override fun onPause() { Audition.stop(); clearPresentation(); updater.onPause(); super.onPause() }
   private fun refresh() { if (::web.isInitialized) { web.evaluateJavascript("window.momRefresh&&momRefresh()", null); emit("snapshot"); emit("capability"); emit("change") } }

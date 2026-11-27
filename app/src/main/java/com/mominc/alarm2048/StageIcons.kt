@@ -17,7 +17,17 @@ object StageIcons {
     return listOf(stage to true) + enabled.indices.filter { it != stage && enabled[it] }.map { it to false }
   }
 
-  fun sync(c: Context, stage: Int) {
+  /** True while the app's screen is visible. Swapping the launcher alias then closes a task opened from the launcher icon (it kicked a
+   *  mid-game player to the home screen at each escalation), so the swap waits for onStop. */
+  @Volatile var visible = false
+  @Volatile private var deferred = -1
+
+  fun sync(c: Context, stage: Int) { if (visible) deferred = stage else apply(c, stage) }
+
+  /** Called from onStop: applies the last stage seen while the screen was up. */
+  fun flush(c: Context) { val s = deferred; deferred = -1; if (s >= 0) apply(c, s) }
+
+  private fun apply(c: Context, stage: Int) {
     val pm = c.packageManager
     fun cn(i: Int) = ComponentName(c.packageName, "${c.packageName}.${ALIASES[i]}")
     val enabled = ALIASES.indices.map {
