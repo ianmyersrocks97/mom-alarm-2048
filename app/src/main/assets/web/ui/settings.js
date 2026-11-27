@@ -636,7 +636,13 @@ export function mountSettings(host, adapter, opts = {}) {
     else renderTop();
     if (!S.saving && S.snap.saveState === 'error' && !S.saveUi) { S.saveUi = 'error'; renderTop(); }
   };
-  try { offs.push(adapter.on('snapshot', onSnap)); offs.push(adapter.on('change', () => { if (!S.draft) loadList(); })); offs.push(adapter.on('capability', c => { Object.assign(S.caps, c); if (S.tab !== 'history') render(); })); } catch (e) {}
+  // The first tap unlocks audio, which reports a capability change. Re-rendering between that pointerdown and its click replaced the tapped
+  // button and lost the tap (the first tab tap after opening did nothing), so capability re-renders wait until the tap is over.
+  let held = false, pend = false;
+  const hold = () => { held = true; }, release = () => later(() => { held = false; if (pend) { pend = false; if (S.tab !== 'history') render(); } }, 350);
+  root.addEventListener('pointerdown', hold, true); addEventListener('pointerup', release, true); addEventListener('pointercancel', release, true);
+  offs.push(() => { root.removeEventListener('pointerdown', hold, true); removeEventListener('pointerup', release, true); removeEventListener('pointercancel', release, true); });
+  try { offs.push(adapter.on('snapshot', onSnap)); offs.push(adapter.on('change', () => { if (!S.draft) loadList(); })); offs.push(adapter.on('capability', c => { Object.assign(S.caps, c); if (S.tab === 'history') return; if (held) pend = true; else render(); })); } catch (e) {}
   const tick = setInterval(() => {
     if (document.hidden) return; let expired = false;
     root.querySelectorAll('[data-cd]').forEach(el => { const u = +el.dataset.cd; el.textContent = countdown(u, now()); if (u <= now()) expired = true; });
