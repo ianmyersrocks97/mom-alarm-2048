@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>MOM's: 2048 Reminder</title>
 <meta name="theme-color" content="#1c0a3d">
 <link rel="stylesheet" href="style.css">
@@ -12,20 +12,25 @@
 </head>
 <body>
 <div id="app">
-  <div id="stage"><canvas aria-hidden="true"></canvas></div>
+  <div id="stage" aria-hidden="true"><canvas></canvas><time id="readout"></time></div>
+  <div id="keys" role="group" aria-label="Console controls">
+    <button class="ck" data-key="up" type="button" aria-label="Console key: scroll up"><span aria-hidden="true">↑</span></button><button class="ck" data-key="down" type="button" aria-label="Console key: scroll down"><span aria-hidden="true">↓</span></button>
+  <button class="ck" data-key="prev" type="button" aria-label="Console key: previous section"><span aria-hidden="true">←</span></button><button class="ck" data-key="next" type="button" aria-label="Console key: next section"><span aria-hidden="true">→</span></button>
+    <button id="expand" type="button" aria-label="Expand reminders" aria-pressed="false"><span aria-hidden="true">⛶</span></button>
+  </div>
   <div id="crt">
     <div id="settings"></div>
     <section id="play" class="al-play" hidden>
-      <header><strong id="mode" aria-hidden="true"></strong><span id="score"></span><button id="playback" class="alt" type="button" aria-label="Back to the reminders"></button></header>
+      <header><strong id="mode" aria-hidden="true"></strong><span id="score"></span><button id="playback" class="alt" type="button" aria-label="Back to the reminders"></button>
+        <div id="acts" class="row" hidden><button id="stop" class="alt hold" type="button" aria-label="Emergency stop (hold 3 s)"></button></div>
+      </header>
       <div id="board" class="al-board" role="application" aria-label="2048 board. Swipe or use arrow keys."></div>
       <div id="gbox" class="al-gbox" hidden></div>
       <p id="msg" class="vh" role="status"></p>
-      <div id="acts" class="row" hidden><button id="stop" class="alt hold" type="button" aria-label="Emergency stop (hold 3 s)"></button></div>
     </section>
     <div id="fx" aria-hidden="true"></div>
   </div>
-  <button class="ck" data-key="up" type="button" aria-label="Console key: scroll up"></button><button class="ck" data-key="down" type="button" aria-label="Console key: scroll down"></button>
-  <button class="ck" data-key="prev" type="button" aria-label="Console key: previous section"></button><button class="ck" data-key="next" type="button" aria-label="Console key: next section"></button>
+
 </div>
 <script type="module" src="app.js"></script>
 </body>

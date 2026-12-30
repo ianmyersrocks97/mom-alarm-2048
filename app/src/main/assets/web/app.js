@@ -1,7 +1,7 @@
 import {newGame, move, encode, decode, WIN_TIER, WIN_VALUE, SIZE} from './board.js';
 import {mountComputer} from './computer.js';
 import {adapter, call, setFallback} from './android-adapter.js';
-import {HOLD_MS} from './stages.js';
+import {bindHold} from './hold-stop.js';
 import {icon} from './ui/glyphs.js';
 import {mountGameColors} from './ui/game-colors.js';
 import {createGamePlay, mountSwitch} from './games/play.js';
@@ -18,17 +18,36 @@ setFallback((type, m) => {
   return {ok: true, ctx: {stage: 1, tier: WIN_TIER, value: WIN_VALUE, alarms: [], free: dev.free}, data: []};
 });
 
-let ctx = null, mode = 'menu', game = null, sess = null, busy = Promise.resolve(), unlockAt = 0, lw = 300, lh = 260, leftPlayAt = 0, settingsUi = null, gc = null, comp = null, repT = 0, repI = 0;
+let ctx = null, mode = 'menu', game = null, sess = null, busy = Promise.resolve(), unlockAt = 0, leftPlayAt = 0, settingsUi = null, gc = null, comp = null, repT = 0, repI = 0;
 const stopRepeat = () => { clearTimeout(repT); clearInterval(repI); repT = repI = 0; };
 let gid = '2048', swc = null;   // the attempt's game; 2048 is the default and the fallback
 const FREE = 'free', roundKey = () => mode === 'alarm' ? sess?.boardId : FREE;   // free play's rounds key (never an alarm attempt)
-const syncKeys = () => { const play = !$('play').hidden; comp?.setKeys?.(!play && !!settingsUi?.canTab(-1), !play && !!settingsUi?.canTab(1)); };
-
-/**
- * Two views. "menu" = the wordless settings UI (lane V, `ui/`) full-bleed over everything, with MOM's face behind it; it consumes only the contract adapter.
- * "play" = the 2048 board in the 3D computer's screen (free play, or an occurrence-bound alarm board with the 3 s hold emergency stop).
- */
-const show = name => { const play = name === 'play'; $('play').hidden = !play; $('settings').classList.toggle('playing', play); settingsUi?.setPlaying(play); syncKeys(); if (!play) { gc?.close(); gp.close(); } relayout(); };   // one CRT: the reminders app, or the 2048 board over it
+const app = $('app');
+let returnFocus = null;
+function syncKeys() {
+  const play = !$('play').hidden;
+  app.classList.toggle('playing', play);
+  app.classList.toggle('editing', !!$('settings').querySelector('.ms-edit'));
+  const enabled = dir => !play && !!settingsUi?.canTab(dir);
+  keyEl('prev').setAttribute('aria-disabled', String(!enabled(-1)));
+  keyEl('next').setAttribute('aria-disabled', String(!enabled(1)));
+  comp?.setKeys?.(enabled(-1), enabled(1));
+  comp?.layout?.();
+}
+function show(name) {
+  const play = name === 'play', wasPlaying = !$('play').hidden;
+  if (play && !wasPlaying) returnFocus = document.activeElement;
+  stopRepeat(); playStop.cancel();
+  $('play').hidden = !play;
+  $('settings').classList.toggle('playing', play);
+  settingsUi?.setPlaying(play);
+  syncKeys();
+  if (!play) {
+    gc?.close(); gp.close();
+    if (wasPlaying) (returnFocus?.isConnected ? returnFocus : keyEl('down')).focus({preventScroll:true});
+  } else if (!wasPlaying) $('playback').focus({preventScroll:true});
+  relayout();
+}
 
 /** Extra alarm games (brick, pong, ...): board area only. Terminal results go to native `gameDone`, which re-judges from finalState. */
 const view = g => { gid = g; $('board').hidden = g !== '2048'; $('gbox').hidden = g === '2048'; $('play').classList.toggle('gm', g !== '2048'); gc?.close(); gc?.setGame(g); if (g !== '2048') $('score').textContent = ''; };   // the colour drawer follows the game on show
@@ -51,11 +70,13 @@ async function tick() {
   if (!r.ok) return;
   paintLogo(r.ctx.stage); unlockAt = r.ctx.unlockAt;
 }
-setInterval(tick, 2000);
+const stageTimer = setInterval(tick, 2000);
 
 async function refreshCtx(occ) {
   const r = await call('context', occ ? {occId: occ} : {});
-  if (r.ok) { ctx = r.ctx; unlockAt = ctx.unlockAt || 0; paintLogo(ctx.stage || 1); }
+  if (r.ok) {
+    if (ctx?.alarm?.occId !== r.ctx.alarm?.occId) playStop.cancel();
+    ctx = r.ctx; unlockAt = ctx.unlockAt || 0; paintLogo(ctx.stage || 1); }
   return ctx;
 }
 
@@ -63,15 +84,38 @@ async function refreshCtx(occ) {
 window.momRefresh = async () => {
   await refreshCtx(mode === 'alarm' ? sess?.occId : null);
   // Every context call re-issues the token of the alarm shown: keep the live session on the fresh one, or its next persist/solve would be rejected as stale.
-  if (mode === 'alarm' && ctx.alarm && sess?.boardId === ctx.alarm.boardId) sess.token = ctx.alarm.token;
-  else if (mode === 'free') sess.token = ctx.free.token;
+  if (mode === 'alarm' && ctx.alarm) {
+    if (sess?.occId !== ctx.alarm.occId || sess.boardId !== ctx.alarm.boardId) return enter('alarm');
+    sess.token = ctx.alarm.token;
+  }
+  else if (mode === 'free') {
+    if (ctx.alarm) return enter('alarm');
+    sess.token = ctx.free.token;
+  }
   if (ctx.alarm && mode === 'menu' && Date.now() - leftPlayAt > 30000) return enter('alarm'); // direct board, unless the person just left it on purpose
   if (!ctx.alarm && mode === 'alarm') { $('msg').textContent = ''; return goMenu(); }
   if (mode === 'alarm') paintActs();
 };
 /** The settings UI's "play" action: the occurrence-bound board, or free play. */
-window.momPlay = occ => { if (occ) enter('alarm', occ); else enter('free'); };
-window.momBack = () => { if (mode === 'menu') return false; goMenu(); return true; };
+window.momPlay = occ => {
+  const active = occ || adapter.snapshot().occId;
+  return active ? enter('alarm', active) : enter('free');
+};
+function expand(on) {
+  stopRepeat();
+  app.classList.toggle('expanded', on);
+  $('expand').setAttribute('aria-pressed', String(on));
+  $('expand').setAttribute('aria-label', on ? 'Back to the cabinet' : 'Expand reminders');
+  $('expand').firstElementChild.textContent = on ? '↩' : '⛶';
+  comp?.layout?.();
+}
+$('expand').onclick = () => expand(!app.classList.contains('expanded'));
+window.momBack = () => {
+  if (gc?.isOpen()) { gc.close(); return true; }
+  if (mode !== 'menu') { goMenu(); return true; }
+  if (app.classList.contains('expanded')) { expand(false); return true; }
+  return false;
+};
 
 function goMenu() { if (mode === 'alarm' || mode === 'free' || mode === 'won') leftPlayAt = Date.now(); mode = 'menu'; show('menu'); adapter.snapshot(); settingsUi?.refresh?.(); }
 
@@ -171,37 +215,66 @@ addEventListener('keydown', e => {
 $('playback').onclick = goMenu; // leaving never completes anything
 // Touching or playing the alarm board never acknowledges or silences the alarm; only win/loss, emergency stop or settings-off end it.
 /** Emergency stop: a deliberate ~3 s hold, available at every stage (game screen and Settings). Ends THIS occurrence only; the reminder stays on. */
-function holdToStop(btn) {
-  const label = btn.textContent; let t0 = 0, timer = 0;
-  const cancel = () => { clearInterval(timer); timer = 0; btn.textContent = label; };
-  btn.addEventListener('pointerdown', e => {
-    e.preventDefault(); t0 = Date.now();
-    timer = setInterval(async () => {
-      const held = Date.now() - t0;
-      if (held < HOLD_MS) { btn.textContent = `Hold... ${Math.ceil((HOLD_MS - held) / 1000)}`; return; }
-      cancel();
-      const a = ctx?.alarm;
-      if (!a) return;
-      if (await adapter.emergencyStop(a.occId, held)) { await refreshCtx(); goMenu(); } else window.momRefresh();
-    }, 100);
+const playStop = bindHold($('stop'), () =>
+  mode === 'alarm' && ctx?.alarm?.occId === sess?.occId ? sess?.occId : null,
+  async (occ, held) => {
+    if (await adapter.emergencyStop(occ, held)) {
+      await refreshCtx();
+      if (sess?.occId === occ) goMenu();
+    } else window.momRefresh();
   });
-  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, cancel);
+let ringing;
+function onRinging(occ) {
+  if (ringing === occ) return;
+  ringing = occ;
+  playStop.cancel();
+  app.classList.toggle('ringing', !!occ);
+  comp?.layout?.();
+  if ((mode === 'free' && occ) || (mode === 'alarm' && occ !== sess?.occId)) window.momRefresh();
 }
-holdToStop($('stop'));
-function size(w, h) { lw = w; lh = h; relayout(); }
-function relayout() { // the Stop row costs board height only while it is shown
-  $('app').style.setProperty('--bs', Math.max(96, Math.min(lw - 16, lh - 44 - 10 - 46)) + 'px');
+function relayout() {
+  const w = app.clientWidth, h = app.clientHeight;
+  const side = w >= 510 && h < w * .83;
+  app.classList.toggle('side', side);
+  app.classList.toggle('small', (!side && h < 468) || (side && h < 254) || w < 265 ||
+    parseFloat(getComputedStyle(document.documentElement).fontSize) > 18);
+  const size = Math.min($('crt').clientWidth - 16, $('crt').clientHeight - 50 - 6 - 46);
+  app.style.setProperty('--bs', Math.max(0, size) + 'px');
+  comp?.layout?.();
 }
+const resize = new ResizeObserver(relayout);
+resize.observe(app); resize.observe($('crt'));
+const setClock = () => {
+  if (document.hidden) return;
+  const date = new Date();
+  const [hh, mm] = [date.getHours(),date.getMinutes()].map(n => String(n).padStart(2, '0'));
+  $('readout').textContent = hh + ':' + mm;
+  $('readout').dateTime = hh + ':' + mm;
+};
+setClock();
+const clock = setInterval(setClock, 30000);
+document.addEventListener('visibilitychange', () => { stopRepeat(); setClock(); });
+addEventListener('pagehide', event => {
+  stopRepeat();
+  if (event.persisted) return;
+  resize.disconnect(); clearInterval(stageTimer); clearInterval(clock);
+  playStop.destroy(); gp.close(); swc?.destroy?.(); gc?.destroy?.(); settingsUi?.destroy(); comp?.dispose();
+});
 // ---- console keys: up/down scroll the active scroller (tap 64 px, hold repeats after 350 ms); right keys step tabs. Never while the board shows. ----
 const keyEl = k => document.querySelector(`[data-key="${k}"]`);
 for (const [k, dir] of [['up', -1], ['down', 1]]) {
   const b = keyEl(k);
   b.addEventListener('pointerdown', e => {
     e.preventDefault(); if (!$('play').hidden || !settingsUi) return; stopRepeat();
-    try { b.setPointerCapture(e.pointerId); } catch {}
+    try { b.setPointerCapture(e.pointerId); } catch { return; }
     settingsUi.scrollStep(dir); repT = setTimeout(() => { repI = setInterval(() => { if (!settingsUi.scrollStep(dir)) stopRepeat(); }, 90); }, 350);
   });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture', 'pointerleave']) b.addEventListener(ev, stopRepeat);
+  b.addEventListener('pointermove', e => {
+    if (!b.hasPointerCapture(e.pointerId)) return;
+    const r = b.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom) stopRepeat();
+  });
   b.addEventListener('contextmenu', e => e.preventDefault());
   b.addEventListener('click', e => { if (e.detail === 0 && $('play').hidden) settingsUi?.scrollStep(dir); });   // keyboard / assistive activation: one step
 }
@@ -212,7 +285,7 @@ for (const [k, d] of [['prev', -1], ['next', 1]]) {
 }
 addEventListener('blur', stopRepeat);
 function boot() {
-  $('app').style.setProperty('--bs', '150px');
+  relayout();
   gc = mountGameColors($('play'), {onToggle: o => { if (gid !== '2048') o ? gp.pause() : gp.resume(); }});   // real-time games hold still while the drawer is open
   $('play').addEventListener('gc-change', () => gp.refresh());                                           // a swatch repaints a paused / idle game at once
   swc = mountSwitch($('play').querySelector('header'), {current: () => gid, onPick: g => {   // in-play switch: stage, deadline and ringing are untouched; the old round is destroyed (its callbacks go stale)
@@ -221,9 +294,17 @@ function boot() {
     if (g === '2048') { gp.setGame(k, '2048'); open2048(); } else playGame(g);
   }});   // game-only colour panel: rail/handle + drawer inside the glass
   $('play').addEventListener('click', e => { const k = e.target.closest?.('.gc-root [data-k]')?.dataset.k; if (k) settingsUi?.say(k); }, true);   // MOM's subtitle for each colour control
-  mountComputer($('stage'), {crt: $('crt'), up: keyEl('up'), down: keyEl('down'), prev: keyEl('prev'), next: keyEl('next')}, ({crt}) => size(crt.w, crt.h))
-    .then(r => { comp = r; if (!r.ok) { document.body.classList.add('flat'); size(300, 260); } syncKeys(); });
-  import('./ui/settings.js').then(m => { settingsUi = m.mountSettings($('settings'), adapter, {embedded: true, onGame: () => window.momPlay(null), onState: () => { stopRepeat(); syncKeys(); }}); settingsUi.setPlaying(!$('play').hidden); syncKeys(); }).catch(e => console.log('settings ui failed: ' + e));
+  mountComputer($('stage'), {
+    crt: $('crt'), readout: $('readout'), up: keyEl('up'), down: keyEl('down'), prev: keyEl('prev'), next: keyEl('next')
+  }).then(r => { comp = r; if (!r.ok) document.body.classList.add('flat'); syncKeys(); });
+  import('./ui/settings.js').then(m => {
+    settingsUi = m.mountSettings($('settings'), adapter, {
+      embedded: true, stopHost: $('keys'), onRinging, onGame: () => window.momPlay(null),
+      onState: () => { stopRepeat(); syncKeys(); }
+    });
+    settingsUi.setPlaying(!$('play').hidden);
+    syncKeys();
+  }).catch(e => console.log('settings ui failed: ' + e));
   refreshCtx().then(() => { if (ctx.alarm) enter('alarm'); else goMenu(); });
 }
 boot();

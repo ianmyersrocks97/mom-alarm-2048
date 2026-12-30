@@ -55,7 +55,6 @@ input[type=time]{min-height:40px;font:inherit;font-size:16px;background:#0e1820;
 #msg{min-height:16px;font-size:11px;text-align:center}
 #acts{position:absolute;top:0;right:56px;width:104px;height:44px;z-index:5;flex-wrap:nowrap}
 #acts button{flex:1;min-height:44px;display:grid;place-items:center}
-.flat #stage{display:none}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 
 
@@ -63,9 +62,6 @@ input[type=time]{min-height:40px;font:inherit;font-size:16px;background:#0e1820;
 #play .g{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;display:block}
 #stop .g{width:32px;height:32px;margin:auto}
 
-.flat #stage{display:none}
-.flat #crt{position:relative;left:auto;top:auto;width:auto;height:100%;border-radius:0;clip-path:none}
-.flat button.ck{display:none}
 /* colour drawer stays between the play header (emergency stop must stay reachable) and the MOM subtitle dock */
 #play .gc-root{inset:44px 0 48px}
 
@@ -78,3 +74,117 @@ input[type=time]{min-height:40px;font:inherit;font-size:16px;background:#0e1820;
 .al-swl{position:absolute;top:100%;left:0;z-index:8;display:flex;flex-wrap:wrap;gap:4px;width:max-content;max-width:204px;padding:4px;background:#190a2c;border:1px solid #6b5890;border-radius:8px}
 .al-swl[hidden]{display:none}
 .al-swl button[aria-checked="true"]{outline:2px solid #ffd36e}
+
+/* Native measures the safe content window. In a browser respect residual cutout space once. */
+#app{
+ inset:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+ width:auto;max-width:620px;display:grid;grid-template-columns:minmax(0,1fr);
+ grid-template-rows:minmax(0,1fr) auto minmax(0,clamp(268px,48%,456px));grid-template-areas:"stage" "keys" "screen";
+ container-type:size;isolation:isolate;
+}
+#stage{grid-area:stage;position:relative;min-height:0;min-width:0;overflow:hidden}
+#stage canvas{position:absolute;inset:0}
+#readout{position:absolute;display:grid;place-content:center;color:#ffdf95;background:#20112f;
+ font-variant-numeric:tabular-nums;font-weight:bold;text-shadow:0 0 .35em #ffd36e99;border-radius:.3em}
+#app.ringing #readout{color:#fff;background:#78152e}
+#app:not(.integrated) #crt{grid-area:screen;position:relative;inset:auto!important;width:auto!important;height:auto!important;
+ min-width:0;min-height:0;border-radius:14px;clip-path:none;outline:1px solid #b280d8}
+#keys{grid-area:keys;display:flex;gap:clamp(2px,1vw,6px);align-items:center;justify-content:center;
+ padding:4px 2px;box-sizing:border-box;min-height:52px;z-index:3}
+#keys button{flex:0 0 44px;min-width:44px;min-height:44px;display:grid;place-items:center;padding:0;
+ border-radius:10px;font-size:21px;line-height:1;touch-action:manipulation}
+#keys button[hidden]{display:none}
+#app:not(.integrated) .ck,#expand{
+ position:relative;inset:auto!important;width:44px!important;height:44px!important;background:linear-gradient(#513568,#271537);
+ color:#fff0c4;border:1px solid #bf92d9;box-shadow:inset 0 -3px #120622,0 1px #e3b3ff33
+}
+#app:not(.integrated) .ck{touch-action:none}
+#keys button[aria-disabled=true]{opacity:.46}
+#keys button:focus-visible,#app #play button:focus-visible{outline:3px solid #ffd36e;outline-offset:-3px}
+#keys #expand{color:#fff;background:#593077}
+#keys .ms-stop{position:relative;inset:auto;transform:none;width:44px;height:44px;background:#8c1631;touch-action:none}
+#keys .ms-stop>.g,#keys .ms-stop .hold{width:44px;height:44px}
+#keys .ms-stop:before{display:none}
+#keys .ms-stop.holding .hold circle{stroke:#ffed95}
+#app.integrated{display:block}
+#app.integrated #stage{position:absolute;inset:0}
+#app.integrated #keys{display:contents}
+#app.integrated #expand,#app.integrated .ck span,#app.integrated #readout{display:none}
+#app.side{grid-template-areas:"stage screen" "keys screen";grid-template-columns:minmax(0,1fr) minmax(0,56%);grid-template-rows:minmax(0,1fr) auto}
+#app.side #keys{gap:2px;flex-wrap:wrap}
+#app.side #keys .ms-stop{order:-1}
+#app:is(.expanded,.small,.editing),.flat #app{display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"keys" "screen";grid-template-rows:auto minmax(0,1fr)}
+#app:is(.expanded,.small,.editing) #stage,.flat #stage,
+#app:is(.small,.editing) #expand,.flat #expand{display:none}
+#app.playing{display:block}
+#app.playing #keys,#app.playing #stage{display:none}
+#app.playing #crt{position:absolute!important;inset:0!important;width:auto!important;height:auto!important;border-radius:0}
+#play header{height:50px;gap:4px}
+#play #acts{position:static;order:2;flex:0 0 54px;height:46px;width:auto}
+#play #stop{background:#961935;color:white;touch-action:none}
+#play #stop.holding{outline:3px solid #ffd36e;outline-offset:-3px;font-size:18px}
+#play #score{min-width:0;flex:1;text-align:center;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#play #playback{order:3;flex-shrink:0}
+#play .al-swl{max-width:calc(100vw - 92px);width:204px;max-height:calc(100dvh - 122px);overflow:auto}
+#play .gc-root{top:50px}
+#play .cell{min-width:0}
+#play #board{box-sizing:border-box;min-height:0}
+#app .ms-emb .ms-rail{box-sizing:border-box;padding-top:0}
+#app .ms-emb .ms-panel{scroll-padding-block:6px 54px}
+#app .ms-emb :is(.ms-top button,.rl){min-width:44px;min-height:44px}
+#app .ms-emb .ms-top{gap:2px}
+@container (max-width:290px){
+ #keys{gap:2px;flex-wrap:wrap}
+ #play #mode{display:none}
+}
+@container (max-height:295px){
+ #app .ms-emb:not(.ms-edit) .ms-panel{top:50px;bottom:calc(var(--rail-h) + 36px)}
+ #app .ms-emb:not(.ms-edit) .ms-face,#app .ms-emb .ms-hero-sp{display:none}
+ #app .ms-emb .ms-sub{min-height:30px;max-height:30px}
+ #app .ms-emb .ms-sub-open .ms-sub{max-height:70px}
+}
+#keys .ms-stop .hold{display:none}
+#keys .ms-stop>.g{display:block;width:32px;height:32px;fill:none;stroke:currentColor;stroke-width:2}
+#keys .ms-stop.holding>.g,#play #stop.holding>.g{display:none}
+#keys .ms-stop.holding::after,#play #stop.holding::after{content:attr(data-seconds);font-weight:bold;color:#fff}
+#play #acts[hidden]{display:none}
+
+/* Let the calendar wrap inside its tab. Sticky save must never hide a focused field. */
+#app .ms-emb .ms-panel>*{min-width:0;max-width:100%}
+#app .ms-emb.ms-edit .ms-panel.more{mask-image:none;-webkit-mask-image:none}
+#app .ms-emb .up{align-items:flex-start}
+#app .ms-emb .up-l{min-width:0;flex-wrap:wrap;overflow:visible}
+#app .ms-emb .up-c{flex:1 0 64px;padding:2px}
+#app .ms-emb :is(input:not([type=range]),select,button){min-height:44px}
+#app .ms-emb [data-field=title] input{font-size:1rem;padding:4px 6px}
+#app .ms-emb .wh{height:132px}
+#app .ms-emb .wh::after{top:44px;height:44px}
+#app .ms-emb .wh-l{padding:44px 0}
+#app .ms-emb .wh-i{height:44px}
+#app .ms-emb .savebar{margin-inline:0}
+#app .ms-emb .ms-panel :focus{scroll-margin-block:4px}
+#app .ms-emb.ms-playing .ms-sub{max-height:42px}
+#app .ms-emb.ms-sub-open .ms-sub{max-height:min(90px,25cqh)}
+#app .ms-emb.ms-sub-open .ms-panel{bottom:calc(var(--rail-h) + var(--dock) + 6px)}
+@container (max-height:360px) {
+ #app .ms-emb .savebar{position:relative;bottom:auto}
+ #app .ms-emb.ms-edit .ms-panel{scroll-padding-bottom:6px}
+}
+@container (max-height:286px) {
+ #app:not(.playing) #crt{min-height:220px}
+ #app:not(.playing) #keys{position:sticky;top:0;background:#180b29}
+}
+@container (max-width:350px) {
+ #app .ms-emb.ms-ed-clock .ms-panel>[data-field=title]{flex-basis:100%}
+}
+/* Keep the palette handle in its own header slot and out of the swipe area. */
+#play .al-sw{margin-right:48px}
+#play .gc-root{--gc-sw:44px!important}
+#play .gc-panel{width:112px}
+#play [data-mode=drawer] .gc-handle{top:-47px;left:84px;right:auto;transform:none;width:44px;height:44px;min-height:44px;border:1px solid #9579c9;border-radius:8px}
+#play [data-mode=drawer][data-open="0"] .gc-panel{display:none}
+@container (max-width:290px){#play [data-mode=drawer] .gc-handle{left:56px}}
+#app.small:not(.playing){overflow-y:auto;grid-template-rows:auto minmax(220px,1fr)}
+#app #readout{line-height:1.1;white-space:nowrap;letter-spacing:-.05em}
+#app #readout.compact{letter-spacing:-.09em}
+#app .ms-emb .ms-rail :is(.rl,.rl:active){padding:0}

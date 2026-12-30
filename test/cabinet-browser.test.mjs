@@ -1,0 +1,289 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {readFile,writeFile} from 'node:fs/promises';
+import {resolve,extname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const {chromium} = createRequire(import.meta.url)('playwright');
+const root = fileURLToPath(new URL('../app/src/main/assets/web/',import.meta.url));
+const base = 'https://appassets.androidplatform.net/assets/web/';
+const output = process.env.CABINET_EVIDENCE;
+const mime = {'.js':'text/javascript', '.html':'text/html', '.css':'text/css', '.glb':'model/gltf-binary', '.png':'image/png', '.svg':'image/svg+xml','.json':'application/json'};
+const sizes = [[320,480],[320,568],[360,640],[360,800],[390,844],[412,915],[320,1050],[568,320],[844,390],[620,1250]];
+
+async function open(t,{dpr=1,fail='',ring=null}={}) {
+  const browser = await chromium.launch({channel:process.env.PW_CHANNEL || undefined, headless:true,
+    args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--enable-webgl']});
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport:{width:390,height:844}, deviceScaleFactor:dpr, hasTouch:true, reducedMotion:'reduce'});
+  page.setDefaultTimeout(6500);
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  page.on('console', e => { if (e.text().includes('settings ui failed')) errors.push(e.text()); });
+  t.after(() => assert.deepEqual(errors,[]));
+  // Mirror WebViewAssetLoader. No test can contact an external site.
+  await page.route('**/*', async route => {
+    const url = route.request().url();
+    if (!url.startsWith(base)) return route.abort();
+    const name = url.slice(base.length).replace(/^stages\/(stage[1-4])\.webp$/, 'stage/$1.png');
+    if (name.includes('..') || name.startsWith('/') || (fail === 'asset' && name.endsWith('.glb'))) return route.abort();
+    try { await route.fulfill({body:await readFile(resolve(root,name)),contentType:mime[extname(name)]}); }
+    catch { await route.fulfill({status:404}); }
+  });
+  await page.addInitScript(({ring,fail}) => {
+    if (fail === 'gl') {
+      const context = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (id,...args) { return id.includes('webgl') ? null : context.call(this,id,...args); };
+    }
+    const rows = [], calls = [];
+    window.synthetic = {ring, calls, rows};
+    window.MomAlarmNative = {
+      postMessage(raw) {
+        const msg = JSON.parse(raw);
+        calls.push(msg);
+        let id = window.synthetic.ring;
+        const body = {id:msg.id,ok:true,data:{}};
+        const alarm = id && {occId:id,boardId:'board-'+id,token:'alarm-test'};
+        if (msg.type === 'context' || msg.type === 'stage') {
+          body.ctx = {stage:1,alarm,free:{token:'free-test'},alarms:rows};
+        } else if (msg.type === 'snapshot') {
+          body.data = {occId:id,stage:id ? 1 : null,offAllowed:true,reducedMotion:true,capabilities:{}};
+        } else if (msg.type === 'emergency') {
+          body.ok = !!id && id === msg.occId && msg.heldMs >= 3000;
+          if (body.ok) window.synthetic.ring = null;
+        } else if (msg.type === 'list' || msg.type === 'history') body.data = rows;
+        else if (msg.type === 'save') {
+          body.data = {reminder:{...msg.reminder,id:'fixture'}};
+          rows.splice(0,rows.length,body.data.reminder);
+        }
+        queueMicrotask(() => this.onmessage({data:JSON.stringify(body)}));
+      }
+    };
+  },{ring,fail});
+  await page.goto(base+'index.html');
+  await page.waitForSelector('#settings .ms',{state:'attached'});
+  if (fail || !ring) await page.waitForFunction(() => document.body.classList.contains('flat') || document.querySelector('#readout').style.width);
+  return page;
+}
+const frames = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done())))));
+const shot = (page,file) => output ? page.screenshot({path:resolve(output,'alarm-'+file+'.png')}) : Promise.resolve();
+const resize = async (page,width,height) => { await page.setViewportSize({width,height}); await frames(page); };
+
+const visibleTargets = async (page,selector) => {
+  const defects = await page.evaluate(selector => {
+    const controls=[...document.querySelectorAll(selector)].filter(el=>el.getClientRects().length && getComputedStyle(el).visibility==='visible');
+    const errors=[];
+    for (const [index,button] of controls.entries()) {
+      const r=button.getBoundingClientRect();
+      const name=button.getAttribute('aria-label');
+      if (!name || r.width<44 || r.height<44 || r.x<0 || r.y<0 || r.right>innerWidth || r.bottom>innerHeight)
+        errors.push(['target',name,r.x,r.y,r.width,r.height]);
+      for (const u of [.2,.5,.8]) {
+        const hit=document.elementFromPoint(r.x+r.width*u, r.y+r.height*u);
+        if (!button.contains(hit)) errors.push(['hit',name,hit?.className]);
+      }
+      for (const previous of controls.slice(0,index)) {
+        const b=previous.getBoundingClientRect();
+        if (r.left<b.right-.1 && b.left<r.right-.1 && r.top<b.bottom-.1 && b.top<r.bottom-.1)
+          errors.push(['overlap',name,previous.getAttribute('aria-label')]);
+      }
+    }
+    return errors;
+  },selector);
+  assert.deepEqual(defects,[]);
+};
+const bar='#keys button,.ms-rail button,.ms-top button';
+const header='#playback,#stop,.al-swb,.gc-handle';
+const typeCalls = (p,type) => p.evaluate(type=>window.synthetic.calls.filter(msg=>msg.type===type),type);
+const press = async (p,selector) => {
+  const box = await p.locator(selector).boundingBox();
+  assert.ok(box);
+  await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+  await p.mouse.down();
+};
+for (const dpr of [1,2.75]) test('cabinet, native insets and keyboard resize at DPR '+dpr,async t=>{
+  const p=await open(t,{dpr});
+  await p.evaluate(()=>{window.original=document.querySelector('#crt');});
+  const report=[];
+  for (const [w,h] of sizes) {
+    await resize(p,w,h);
+    const row=await p.evaluate(()=>{
+      const $=id=>document.getElementById(id),stage=$('stage').getBoundingClientRect();
+      const canvas=$('stage').querySelector('canvas'), box=$('crt').getBoundingClientRect();
+      const integrated=$('app').classList.contains('integrated');
+      const clock=$('readout');
+      return {
+        flat:document.body.classList.contains('flat'),same:window.original===$('crt'),
+        width:stage.width,height:stage.height,crt:[box.width,box.height],integrated,
+        canvas:[canvas.width,canvas.height],clock:parseFloat(getComputedStyle(clock).fontSize),
+        clockOverflow:clock.scrollWidth-clock.clientWidth,
+        horizontal:Math.max(...[$('app'),$('crt'),document.querySelector('.ms-panel')].map(el=>el.scrollWidth-el.clientWidth))
+      };
+    });
+    assert.ok(!row.flat && row.same && row.width>0 && row.height>0 && row.width<=620);
+    assert.deepEqual(row.canvas,[Math.floor(row.width*Math.min(1.5,dpr)),Math.floor(row.height*Math.min(1.5,dpr))]);
+    assert.equal(row.integrated,w===620);
+    if (!row.integrated) assert.ok(row.clock>=14 && row.clockOverflow<=1,JSON.stringify(row));
+    assert.equal(row.horizontal,0);
+    await visibleTargets(p,bar);
+    report.push({w,h,...row});
+    if (dpr===1) await shot(p,w+'x'+h);
+  }
+  if (output) await writeFile(resolve(output,'alarm-matrix-'+dpr+'.json'),JSON.stringify(report,null,2));
+  await resize(p,390,844);
+  // Simulate the content rect below a union of safe cutouts, an update banner,
+  // a battery card and a ring. Only native integration can verify WindowInsets.
+  await p.locator('#app').evaluate(el=>el.style.inset='242px 10px 34px 10px');
+  await frames(p);
+  assert.deepEqual(await p.locator('#app').boundingBox(),{x:10,y:242,width:370,height:568});
+  await visibleTargets(p,bar);
+  await p.click('#expand');
+  await p.waitForSelector('#app.expanded');
+  assert.ok(await p.evaluate(()=>window.original===document.getElementById('crt') && window.momBack()));
+  await p.click('[data-k="add"]');
+  await p.fill('[data-k="title"]','Synthetic check');
+  await resize(p,390,555);
+  await p.evaluate(()=>document.documentElement.style.fontSize='28px');
+  await frames(p);
+  assert.equal(await p.evaluate(()=>document.activeElement.dataset.k),'title');
+  assert.equal(await p.inputValue('[data-k="title"]'),'Synthetic check');
+  await p.locator('#app').evaluate(el=>el.style.removeProperty('inset'));
+  await resize(p,320,480);
+  await visibleTargets(p,bar);
+  await p.click('[data-k=back]');
+  await p.click('[data-k=add]');
+  assert.equal(await p.inputValue('[data-k=title]'),'');
+  await p.fill('[data-k=title]','Another check');
+  for(const tab of ['sound','screen','challenge','devices','history','prefs','clock']){
+    await p.click('[data-k="tab:'+tab+'"]');
+    await frames(p);
+    const drift = await p.locator('.ms-panel').evaluate(el=>el.scrollWidth-el.clientWidth);
+    assert.equal(drift,0,tab+' overflow '+drift);
+    await visibleTargets(p,bar);
+  }
+  assert.equal(await p.inputValue('[data-k=title]'),'Another check');
+  await p.click('[data-key=next]');
+  await p.click('.snd-b');
+  await p.click('[data-k=save]');
+  await p.waitForSelector('[data-k="open:fixture"]');
+  assert.equal((await typeCalls(p,'save')).length,1);
+  await p.locator('[data-key=prev]').press('Enter');
+});
+test('play all choices and use the actual colour drawer without hiding Stop',async t=>{
+  const p=await open(t,{ring:'alarm'});
+  await p.waitForSelector('#stop');
+  await resize(p,320,480);
+  for (const [w,h] of [[320,480],[568,320],[390,844]]) {
+    await resize(p,w,h);
+    await visibleTargets(p,header);
+    const board=await p.locator('#board').boundingBox();
+    assert.ok(board.x>=0 && board.y>=50 && board.x+board.width<=w && board.y+board.height<h-42);
+    await shot(p,'ring-'+w);
+  }
+  await p.click('.gc-handle');
+  await p.click('.gc-sw');
+  await visibleTargets(p,header);
+  await p.click('.gc-close');
+  const ids=await p.locator('.al-swl [data-g]').evaluateAll(items=>items.map(el=>el.dataset.g));
+  assert.equal(new Set(ids).size,7);
+  for(const id of ids.filter(id=>id!=='2048').concat('2048')) {
+    await p.click('.al-swb');
+    await p.click('[data-g="'+id+'"]');
+    await p.waitForSelector(id==='2048' ? '#board' : '#gbox > *');
+    await visibleTargets(p,header);
+    assert.equal((await typeCalls(p,'emergency')).length,0);
+  }
+  await p.click('#playback');
+  await p.waitForSelector('#keys .ms-stop');
+  await visibleTargets(p,bar);
+  await p.evaluate(()=>{window.synthetic.ring=null; window.momEvent('snapshot');});
+  await p.waitForSelector('.ms-stop',{state:'hidden'});
+  await p.click('[data-k=free]');
+  await p.waitForSelector('#board');
+  assert.equal(await p.isVisible('#stop'),false);
+  const tiles = await p.locator('#board').textContent();
+  await resize(p,320,480);
+  assert.equal(await p.locator('#board').textContent(),tiles);
+  assert.equal(await p.evaluate(()=>window.momBack()),true);
+  assert.equal(await p.evaluate(()=>window.momBack()),false);
+});
+test('hold is continuous, foreground and bound to the displayed occurrence',async t=>{
+  const p=await open(t,{ring:'first'});
+  await p.waitForSelector('#stop');
+  const icon=await p.innerHTML('#stop');
+  await press(p,'#stop');
+  await p.mouse.move(0,0);
+  await p.mouse.up();
+  await press(p,'#stop');
+  await p.mouse.up();
+  for (const event of ['blur','visibilitychange','pagehide']) {
+    await press(p,'#stop');
+    await p.evaluate(ev=>(ev==='visibilitychange' ? document : window).dispatchEvent(
+      ev==='pagehide' ? new PageTransitionEvent(ev,{persisted:true}) : new Event(ev)),event);
+    await p.mouse.up();
+    assert.equal(await p.getAttribute('#stop','data-seconds'),null);
+    assert.equal(await p.innerHTML('#stop'),icon);
+  }
+  await p.focus('#stop');
+  await p.keyboard.down('Space');
+  await p.keyboard.down('Space');
+  await p.keyboard.up('Space');
+  await p.keyboard.down('Enter');
+  await p.focus('#playback');
+  await p.keyboard.up('Enter');
+  await press(p,'#stop');
+  await p.evaluate(async()=>{window.synthetic.ring='second'; await window.momRefresh(); window.momEvent('snapshot');});
+  await p.waitForTimeout(3100);
+  await p.mouse.up();
+  assert.deepEqual(await typeCalls(p,'emergency'),[]);
+  await p.focus('#stop');
+  await p.keyboard.down('Enter');
+  await p.waitForSelector('#keys',{state:'visible'});
+  await p.keyboard.up('Enter');
+  await p.evaluate(()=>{window.synthetic.ring='third';window.momEvent('snapshot');});
+  await p.waitForSelector('.ms-stop');
+  await press(p,'.ms-stop');
+  await p.evaluate(()=>{window.synthetic.ring='fourth';window.momEvent('snapshot');});
+  await p.waitForTimeout(3100);
+  await p.mouse.up();
+  assert.equal((await typeCalls(p,'emergency')).length,1);
+  await press(p,'.ms-stop');
+  await p.waitForSelector('.ms-stop',{state:'hidden'});
+  await p.mouse.up();
+  const calls=await typeCalls(p,'emergency');
+  assert.deepEqual(calls.map(c=>c.occId),['second','fourth']);
+  assert.ok(calls.every(c=>c.heldMs>=3000));
+});
+test('WebGL is idle between layouts and recovers without replacing settings',async t=>{
+  const p=await open(t);
+  await frames(p);
+  await p.evaluate(()=>{
+    const gl=document.querySelector('#stage canvas').getContext('webgl2');
+    window.ext=gl.getExtension('WEBGL_lose_context');
+    window.before=document.getElementById('settings');
+    window.draws=0;
+    for (const method of ['drawArrays','drawElements']) {
+      const original=gl[method].bind(gl);
+      gl[method]=(...args)=>{window.draws++;return original(...args);};
+    }
+  });
+  await p.waitForTimeout(450);
+  assert.equal(await p.evaluate(()=>window.draws),0);
+  await p.evaluate(()=>window.ext.loseContext());
+  await p.waitForSelector('body.flat');
+  await visibleTargets(p,bar);
+  await p.evaluate(()=>window.ext.restoreContext());
+  await p.waitForSelector('body:not(.flat)');
+  await frames(p);
+  assert.ok(await p.evaluate(()=>window.draws>0 && window.before===document.getElementById('settings')));
+});
+for (const fail of ['asset','gl']) test('flat fallback for unavailable '+fail,async t=>{
+  const p=await open(t,{fail});
+  assert.equal(await p.isVisible('#stage'),false);
+  await visibleTargets(p,bar);
+  await p.tap('[data-k=free]');
+  await p.waitForSelector('#board');
+  await p.tap('#playback');
+  await p.waitForSelector('[data-k=add]');
+});

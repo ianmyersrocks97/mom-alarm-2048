@@ -1,4 +1,4 @@
-// Wordless settings (§5): icons, digits, dates, times, %, math symbols and tile values only; names live in names.js (aria only).
+// Wordless settings (`5): icons, digits, dates, times, %, math symbols and tile values only; names live in names.js (aria only).
 // mountSettings(host, adapter, {face}) consumes ONLY the contract adapter. Base emotion comes only from adapter.snapshot().
 import {baseForStage} from './mom-face.js';
 // Stage minis: the same three-head ASCII MOM, cropped to the centre head (three heads at 84 px read as a blob).
@@ -10,7 +10,8 @@ import {stepTab, hms, countdown, upcoming, nextDue, weekColumns, monthCells, fmt
 import {createChallenge} from './challenges.js';
 import {createHelp} from './help.js';
 import {CHOICES, getChoice, setChoice} from '../games/choice.js';
-import {STAGE_AT, REPEAT_S, HOLD_MS} from '../stages.js';
+import {bindHold} from '../hold-stop.js';
+import {STAGE_AT, REPEAT_S} from '../stages.js';
 
 const RAIL = [['clock', 'railClock'], ['sound', 'railSound'], ['screen', 'railScreen'], ['challenge', 'railChallenge'], ['devices', 'railDevices'], ['history', 'railHistory'], ['prefs', 'railPrefs']];
 const DRAFT_TABS = new Set(['sound', 'screen', 'challenge']);
@@ -45,8 +46,15 @@ export function mountSettings(host, adapter, opts = {}) {
   const panel = h('div', {class: 'ms-panel', role: 'tabpanel', tabindex: '-1'});
   const rail = h('nav', {class: 'ms-rail', role: 'tablist', 'aria-label': N.rail});
   const live = h('div', {class: 'vh', role: 'status', 'aria-live': 'polite'});
+  let stopHold;
   const stop = stopButton();
   root.append(bg, faceHost, top, panel, stop, rail, live, probe);
+  opts.stopHost?.append(stop);
+  offs.push(() => { stopHold.destroy(); stop.remove(); });
+  const updateStop = () => {
+    stop.hidden = !S.snap.occId;
+    opts.onRinging?.(S.snap.occId);
+  };
   host.appendChild(root);
   const rm0 = !!(S.snap.reducedMotion || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
   const face = opts.face || createMomFace(faceHost, {reducedMotion: rm0, highContrast: !!S.snap.highContrast, minPx: emb ? 408 : 0});
@@ -125,7 +133,7 @@ export function mountSettings(host, adapter, opts = {}) {
     return r;
   }
   function wheel(label, max, value, pick, k) {
-    const IH = emb ? 36 : 48;   // item height; the CSS wheel in the CRT uses the same 36 (.ms-emb .wh-i)
+    const IH = emb ? 44 : 48;   // matches the embedded .wh-i target in style.css
     let cur = value, t = 0;
     const list = h('div', {class: 'wh-l', 'aria-hidden': 'true'}, Array.from({length: max + 1}, (_, i) => h('div', {class: 'wh-i', text: p2(i)})));
     const el = h('div', {class: 'wh', role: 'spinbutton', tabindex: '0', 'aria-label': label, 'aria-valuemin': '0', 'aria-valuemax': String(max), 'aria-valuenow': String(value), 'aria-valuetext': p2(value), 'data-k': k}, list);
@@ -167,20 +175,11 @@ export function mountSettings(host, adapter, opts = {}) {
   function stopButton() {
     const b = h('button', {type: 'button', class: 'ms-stop', hidden: true, 'aria-label': N.emergency,
       html: icon('octagon') + '<svg class="hold" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="29"/></svg>'});
-    let t = 0;
-    const cancel = () => { clearTimeout(t); t = 0; b.classList.remove('holding'); };
-    const fire = async () => {
-      t = 0; b.classList.remove('holding'); const occ = S.snap.occId;
-      try { await adapter.emergencyStop(occ); } catch (e) {}
-      F('settle'); announce(N.stopped); S.snap = safeSnap(); refreshLive();
-    };
-    const start = e => { if (t || !S.snap.occId) return; if (e.pointerId != null) try { b.setPointerCapture(e.pointerId); } catch (x) {} b.classList.add('holding'); t = setTimeout(fire, HOLD_MS); };
-    b.addEventListener('pointerdown', start);
-    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, cancel);
-    b.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); start(e); } });
-    b.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') cancel(); });
-    b.addEventListener('click', e => e.preventDefault());
-    b.addEventListener('contextmenu', e => e.preventDefault());
+    stopHold = bindHold(b, () => S.snap.occId, async (occ, held) => {
+      try {
+        if (await adapter.emergencyStop(occ, held)) { F('settle'); announce(N.stopped); }
+      } finally { S.snap = safeSnap(); refreshLive(); }
+    });
     return b;
   }
   function renderRail() {
@@ -207,7 +206,7 @@ export function mountSettings(host, adapter, opts = {}) {
     panel.scrollTop = st2; layout(); panel.scrollTop = st2; setP();   // restore BEFORE layout() reads scrollTop (a stale offset from the previous tab gave a stale --p), and again after --tail changed the scroll extent
     if (fk) { const el = panel.querySelector(`[data-k="${CSS.escape(fk)}"]`) || rail.querySelector(`[data-k="${CSS.escape(fk)}"]`); el?.focus({preventScroll: true}); }
     if (S.err) markError(S.err);
-    renderTop(); renderRail(); stop.hidden = !S.snap.occId;
+    renderTop(); renderRail(); updateStop();
   }
   function build() {
     if (S.preview && S.draft) return [previewFrame()];
@@ -623,7 +622,7 @@ export function mountSettings(host, adapter, opts = {}) {
   // ---------- data + live state ----------
   async function loadList() { try { S.list = await adapter.list(); } catch (e) { S.list = []; } render(); }
   function refreshLive() {
-    renderTop(); stop.hidden = !S.snap.occId;
+    renderTop(); updateStop();
     if (!S.draft && S.tab === 'clock') render();
   }
   const later = (fn, ms) => timers.push(setTimeout(fn, ms));
@@ -631,7 +630,9 @@ export function mountSettings(host, adapter, opts = {}) {
   let lastBase = '';
   const setBase = () => { const b = (S.snap.emotion || 'happy') + (S.snap.intensity ?? .3); if (b !== lastBase) { lastBase = b; F('setBase', S.snap.emotion || 'happy', S.snap.intensity ?? .3); } };
   const onSnap = s => {
-    S.snap = s || safeSnap(); applyPrefs(S.snap); setBase();
+    const next = s || safeSnap();
+    if (next.occId !== S.snap.occId) stopHold.cancel();
+    S.snap = next; applyPrefs(S.snap); setBase();
     if ((S.snap.stage ?? null) !== lastStage || (S.snap.occId ?? null) !== lastOcc) { lastStage = S.snap.stage ?? null; lastOcc = S.snap.occId ?? null; F('settle'); refreshLive(); }
     else renderTop();
     if (!S.saving && S.snap.saveState === 'error' && !S.saveUi) { S.saveUi = 'error'; renderTop(); }
@@ -662,7 +663,7 @@ export function mountSettings(host, adapter, opts = {}) {
   return {
     face,
     say: help.say,
-    setPlaying: on => root.classList.toggle('ms-playing', !!on),   // the 2048 board is on top: only MOM's subtitle dock stays
+    setPlaying: on => { stopHold.cancel(); root.classList.toggle('ms-playing', !!on); },   // the 2048 board is on top: only MOM's subtitle dock stays
     canTab: delta => stepTab(tabIds, S.tab, delta, tabDis) != null,
     tab(delta) {                                           // exactly the rail icon's own click handler (same help line, same draft-tab rules)
       const id = stepTab(tabIds, S.tab, delta, tabDis); if (!id) return false;
@@ -671,9 +672,9 @@ export function mountSettings(host, adapter, opts = {}) {
     scrollStep(dir, px = 64) {
       const el = scroller(), before = el.scrollTop; el.scrollTop = before + (dir < 0 ? -px : px); return el.scrollTop !== before;
     },
-    refresh: () => { S.snap = safeSnap(); loadList(); },
+    refresh: () => { onSnap(safeSnap()); loadList(); },
     destroy() {
-      clearInterval(tick); help.destroy(); stopPreviewTimer(); timers.forEach(clearTimeout); offs.forEach(f => { try { f?.(); } catch (e) {} }); stopAud();
+      clearInterval(tick); cancelAnimationFrame(raf); help.destroy(); stopPreviewTimer(); timers.forEach(clearTimeout); offs.forEach(f => { try { f?.(); } catch (e) {} }); stopAud();
       try { mini?.destroy(); } catch (e) {} try { chal?.destroy(); } catch (e) {} if (ownFace) F('destroy'); root.remove();
     },
   };

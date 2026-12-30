@@ -9,7 +9,6 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 
 // ---- verbatim from reminders-computer.mjs ----
 const MODEL_CENTER=new THREE.Vector3(0,.515,.10668);
-const MODEL_SIZE=new THREE.Vector3(.527069,.9804382,.481444);
 
 const keyLive={prev:{value:1},next:{value:1}};
 function prepareCabinet(root){
@@ -80,71 +79,88 @@ function makeCords(scene){
 
 // ---- CRT mount: straight-on camera, plain rects (no matrix3d) ----
 // Model-space rects, measured from a straight-on render of console.glb (see tools notes in the lead's report).
-export const GLASS = {x0: -.192, x1: .192, y0: .368, y1: .698, z: .115};   // inner edge of the black bezel
-export const KEYS = {                                                      // hit rects on the keycap faces
- up:   {x: -.044, y: .270, w: .060, h: .044, z: .065},
- down: {x: -.044, y: .214, w: .060, h: .044, z: .065},
- prev: {x: .150,  y: .256, w: .160, h: .044, z: .065},
- next: {x: .150,  y: .198, w: .160, h: .044, z: .065},
-};
-const KEY_BOTTOM = .17, MIN_HIT = 44;
+import {framePlan, FOV} from './cabinet-layout.js';
 
-/** Pure: camera plan for a stage of W x H px. Returns px-per-model-unit s and the model y at the vertical centre of the view. */
-export function framePlan(W, H) {
- const gw = GLASS.x1 - GLASS.x0, need = GLASS.y1 - KEY_BOTTOM + .05;
- let s = W * .985 / gw;                                  // glass spans (nearly) the full stage width
- if (H / s < need) s = H / need;                         // too short: shrink the whole scene, never crop the keys
- const spare = Math.max(0, H / s - need), above = Math.min(spare * .5, .28);   // crop antenna/dish space first
- return {s, yc: GLASS.y1 + .02 + above - H / s / 2};
-}
-
-/** Mounts the console. `els` = {crt, up, down, prev, next} (all absolutely positioned in `stage`'s parent). Returns {ok, dispose, setKeys(prevOk,nextOk)}. */
-export async function mountComputer(stage, els, onLayout) {
- const canvas = stage.querySelector('canvas');
- let renderer, disposed = false, ro;
+export async function mountComputer(stage, els) {
+ const canvas = stage.querySelector('canvas'), app = stage.parentElement;
+ const scene = new THREE.Scene(), events = new AbortController();
+ const {signal} = events;
+ let renderer, ro, frame = 0, lost = false;
+ const dispose = () => {
+  events.abort(); cancelAnimationFrame(frame); ro?.disconnect();
+  releaseObject(scene); renderer?.dispose();
+ };
  try {
-  const bytes = await (await fetch('model/console.glb')).arrayBuffer();
+  const res = await fetch('model/console.glb');
+  if (!res.ok) throw Error('console asset unavailable');
   const manager = new THREE.LoadingManager();
-  manager.setURLModifier(url => { if (/^(?:data:|blob:)/i.test(url)) return url; throw new Error('external dependency'); });
-  const parsed = (await new GLTFLoader(manager).parseAsync(bytes, '')).scene;
+  manager.setURLModifier(url => { if (/^(?:data:|blob:)/i.test(url)) return url; throw Error('external dependency'); });
+  const parsed = (await new GLTFLoader(manager).parseAsync(await res.arrayBuffer(), '')).scene;
   prepareCabinet(parsed);
-  const scene = new THREE.Scene(), model = new THREE.Group();
-  model.position.copy(MODEL_CENTER); parsed.position.sub(MODEL_CENTER); model.add(parsed); scene.add(model); makeCords(scene);
+  const model = new THREE.Group();
+  model.position.copy(MODEL_CENTER); parsed.position.sub(MODEL_CENTER); model.add(parsed); scene.add(model);
+  model.updateMatrixWorld(true);
+  // Fit the actual transformed geometry once. Decorative cords have their own framing.
+  const bounds = new THREE.Box3().setFromObject(model, true);
+  if (bounds.isEmpty()) throw Error('empty cabinet');
+  makeCords(scene);
   renderer = new THREE.WebGLRenderer({canvas, alpha: true, antialias: true, powerPreference: 'low-power'});
-  renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5)); renderer.setClearColor(0, 0);
+  renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.setClearColor(0, 0);
   scene.add(new THREE.HemisphereLight(0xe8f8ff, 0x241532, 2.1));
   const key = new THREE.DirectionalLight(0xffedcf, 2.5); key.position.set(-1.5, 2, 2.5); scene.add(key);
-  const camera = new THREE.PerspectiveCamera(31, 1, .05, 12);
-  const place = (el, x0, y0, x1, y1, minW = 0, minH = 0) => {
-   let cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, w = Math.max(x1 - x0, minW), h = Math.max(y1 - y0, minH);
-   const W = stage.clientWidth; if (cx + w / 2 > W) { w = Math.max(minW, W - (cx - w / 2)); cx = W - w / 2; }   // a hit area must never widen the page (sideways scroll)
-   Object.assign(el.style, {left: (cx - w / 2).toFixed(1) + 'px', top: (cy - h / 2).toFixed(1) + 'px', width: w.toFixed(1) + 'px', height: h.toFixed(1) + 'px'});
+  const camera = new THREE.PerspectiveCamera(FOV, 1, .05, 12);
+  const place = (el,r) => {
+   for (const prop of ['left','top','width','height']) el.style[prop] = r[prop].toFixed(2) + 'px';
   };
-  const layout = () => {
-   const width = stage.clientWidth, height = stage.clientHeight; if (!width || !height) return;
-   renderer.setSize(width, height, false); camera.aspect = width / height;
-   const {s, yc} = framePlan(width, height), dist = height / (2 * s * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
-   camera.position.set(0, yc, GLASS.z + dist); camera.lookAt(0, yc, 0); camera.zoom = 1; camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+  function draw() {
+   frame = 0;
+   if (signal.aborted || lost || document.hidden) return;
+   const room = app.getBoundingClientRect();
+   const full = framePlan(room.width, room.height, bounds);
+   const integrated = !!full?.integrated && !app.matches('.playing,.expanded,.ringing,.editing,.small') &&
+    parseFloat(getComputedStyle(document.documentElement).fontSize) <= 16;
+   app.classList.toggle('integrated', integrated);
+   const {width,height} = stage.getBoundingClientRect();
+   const plan = integrated ? full : framePlan(width, height, bounds);
+   if (!plan) return; // focus view, transient zero-sized surface or IME
+   const dpr = Math.min(devicePixelRatio || 1, 1.5);
+   if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
+   if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) renderer.setSize(width, height, false);
+   camera.aspect = width / height; camera.near = plan.near; camera.far = plan.far;
+   camera.position.set(plan.x, plan.y, plan.z); camera.lookAt(plan.x, plan.y, bounds.min.z);
+   camera.updateProjectionMatrix(); camera.updateMatrixWorld();
    renderer.render(scene, camera);
-   const project = (x, y, z) => { const p = new THREE.Vector3(x, y, z).project(camera); return [(p.x + 1) * width / 2, (1 - p.y) * height / 2]; };
-   const a = project(GLASS.x0, GLASS.y1, GLASS.z), b = project(GLASS.x1, GLASS.y0, GLASS.z);
-   place(els.crt, a[0], a[1], b[0], b[1]);
-   for (const k of ['up', 'down', 'prev', 'next']) {
-    const r = KEYS[k], p0 = project(r.x - r.w / 2, r.y + r.h / 2, r.z), p1 = project(r.x + r.w / 2, r.y - r.h / 2, r.z);
-    place(els[k], p0[0], p0[1], p1[0], p1[1], MIN_HIT, MIN_HIT);
+   // Only integrated mode has projected controls. The compact time display is inert.
+   if (integrated) {
+    place(els.crt, plan.screen);
+    for (const [id, r] of Object.entries(plan.keys)) place(els[id], r);
+   } else {
+    place(els.readout, plan.screen);
+    els.readout.classList.toggle('compact', plan.screen.width < 46);
+    els.readout.style.fontSize = Math.max(14, Math.min(42, plan.screen.width / 3.45)) + 'px';
    }
-   onLayout?.({width, height, crt: {w: b[0] - a[0], h: b[1] - a[1]}, project});
-  };
-  ro = new ResizeObserver(layout); ro.observe(stage); layout();
-  canvas.addEventListener('webglcontextlost', e => e.preventDefault());
-  canvas.addEventListener('webglcontextrestored', layout);
-  const onVis = () => { if (!document.hidden) layout(); };   // static scene: redraw once on return in case the GPU dropped the buffer
-  document.addEventListener('visibilitychange', onVis);
-  return {ok: true,
-   setKeys(prevOk, nextOk) { keyLive.prev.value = prevOk ? 1 : 0; keyLive.next.value = nextOk ? 1 : 0; if (!disposed) layout(); },
-   dispose() { disposed = true; document.removeEventListener('visibilitychange', onVis); ro.disconnect(); releaseObject(scene); renderer.dispose(); renderer.forceContextLoss(); }};
+  }
+  const queue = () => { if (!frame && !signal.aborted) frame = requestAnimationFrame(draw); };
+  ro = new ResizeObserver(queue); ro.observe(app); ro.observe(stage);
+  document.fonts?.ready.then(queue);
+  document.addEventListener('visibilitychange',queue,{signal});
+  window.visualViewport?.addEventListener('resize',queue,{signal});
+  window.addEventListener('resize',queue,{signal});
+  canvas.addEventListener('webglcontextlost',e => {
+   e.preventDefault(); lost = true; app.classList.remove('integrated'); document.body.classList.add('flat');
+  },{signal});
+  canvas.addEventListener('webglcontextrestored',() => {
+   lost = false; document.body.classList.remove('flat'); queue();
+  },{signal});
+  draw();
+  return {ok:true, dispose, layout:queue,
+   setKeys(prevOk,nextOk) {
+    if (keyLive.prev.value === +prevOk && keyLive.next.value === +nextOk) return;
+    keyLive.prev.value = +prevOk; keyLive.next.value = +nextOk; queue();
+   }};
  } catch (error) {
+  dispose();
   console.warn('3D computer unavailable', error);
-  return {ok: false, setKeys() {}, dispose() {}};
+  return {ok:false,dispose() {}};
  }
 }

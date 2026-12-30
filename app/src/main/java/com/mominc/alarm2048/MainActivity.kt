@@ -18,6 +18,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewAssetLoader
@@ -42,6 +45,14 @@ class AlarmActivity : Activity(), Host {
   private lateinit var web: WebView
   private lateinit var banner: android.widget.TextView
   private lateinit var border: View
+  private lateinit var content: android.widget.LinearLayout
+  private val strokeWidth get() = (resources.displayMetrics.density * 10).toInt()
+  private fun setBorder(enabled: Boolean) {
+    val gap = if (enabled) strokeWidth else 0
+    content.setPadding(gap, gap, gap, gap)
+    border.visibility = if (enabled) View.VISIBLE else View.GONE
+    if (!enabled) { pulse?.cancel(); pulse = null }
+  }
   private var pulse: ObjectAnimator? = null
   private var pendingExport: Pair<String, (Boolean) -> Unit>? = null
   private var pendingImport: ((String?) -> Unit)? = null
@@ -68,7 +79,7 @@ class AlarmActivity : Activity(), Host {
   }
   private lateinit var battery: UpdateBattery
 
-  /** Small non-blocking card over the web UI; a tap runs [tap] (the install), otherwise it only informs. */
+  /** Small non-blocking card above the web UI; a tap runs [tap] (the install), otherwise it only informs. */
   private fun showBanner(text: String, tap: (() -> Unit)?) {
     banner.text = text; banner.visibility = View.VISIBLE
     banner.setOnClickListener(tap?.let { t -> View.OnClickListener { banner.setOnClickListener(null); t() } })
@@ -77,6 +88,8 @@ class AlarmActivity : Activity(), Host {
   @SuppressLint("SetJavaScriptEnabled")
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     val loader = WebViewAssetLoader.Builder().setDomain("appassets.androidplatform.net")
       // the shared UI asks for the site's stage art (ui/settings.js: ../stages/stageN.webp); the APK carries the same four faces as bundled PNGs. Registered first: the first matching prefix wins.
       .addPathHandler("/assets/web/stages/", WebViewAssetLoader.PathHandler { p ->
@@ -114,12 +127,27 @@ class AlarmActivity : Activity(), Host {
       setBackgroundColor(0xFFFFD36E.toInt()); setTextColor(0xFF2A0A44.toInt()); textSize = 14f; setPadding(24, 20, 24, 20); visibility = View.GONE
     }
     border = View(this).apply { visibility = View.GONE; isClickable = false; isFocusable = false }
-    setContentView(android.widget.FrameLayout(this).apply {
-      addView(web, android.widget.FrameLayout.LayoutParams(-1, -1))
-      addView(border, android.widget.FrameLayout.LayoutParams(-1, -1))
-      addView(banner, android.widget.FrameLayout.LayoutParams(-1, -2, android.view.Gravity.TOP))
+    // Inset the frame once. Android reports overlapping IME/system/cutout insets as
+    // the maximum on each edge. The visible ring and update UI consume real space.
+    content = android.widget.LinearLayout(this).apply {
+      orientation = android.widget.LinearLayout.VERTICAL
+      addView(banner, android.widget.LinearLayout.LayoutParams(-1, -2))
       battery = UpdateBattery(this@AlarmActivity)
-      addView(battery, android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER))
+      addView(battery, android.widget.LinearLayout.LayoutParams(-2, -2).apply {
+        gravity = android.view.Gravity.CENTER_HORIZONTAL
+      })
+      addView(web, android.widget.LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+    setContentView(android.widget.FrameLayout(this).apply {
+      addView(content, android.widget.FrameLayout.LayoutParams(-1, -1))
+      addView(border, android.widget.FrameLayout.LayoutParams(-1, -1))
+      ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
+        val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
+            WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+        view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+        WindowInsetsCompat.CONSUMED
+      }
+      post { ViewCompat.requestApplyInsets(this) }
     })
     web.loadUrl("$ORIGIN/assets/web/index.html")
     if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, OnBackInvokedCallback { back() })
@@ -157,19 +185,18 @@ class AlarmActivity : Activity(), Host {
     window.attributes = window.attributes.apply { screenBrightness = sc.optInt("brightness", 100).coerceIn(1, 100) / 100f }
     val stage = (Core.stageAt(e.st.occ!!, Engine.now())).coerceIn(0, 3).takeIf { Core.escalates(e.st.occ.cfg) } ?: 0
     if (sc.optBoolean("border", true)) {
-      border.background = GradientDrawable().apply { setStroke((resources.displayMetrics.density * 10).toInt(), BORDER[stage]); setColor(0) }
-      border.visibility = View.VISIBLE
+      border.background = GradientDrawable().apply { setStroke(strokeWidth, BORDER[stage]); setColor(0) }
+      setBorder(true)
       pulse?.cancel()
       val calm = Engine.load(this).prefs.optBoolean("reducedMotion")
       if (sc.optBoolean("pulse") && !calm) pulse = ObjectAnimator.ofFloat(border, View.ALPHA, 0.35f, 1f).apply { duration = 1600; repeatCount = ObjectAnimator.INFINITE; repeatMode = ObjectAnimator.REVERSE; start() }
       else border.alpha = 1f
-    } else border.visibility = View.GONE
+    } else setBorder(false)
     if (full) Engine.recordDiag(this, "lockScreen", getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked, if (getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) "shown_over_keyguard" else "shown_unlocked")
   }
 
   private fun clearPresentation() {
-    pulse?.cancel(); pulse = null
-    border.visibility = View.GONE
+    setBorder(false)
     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     window.attributes = window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
     setShowWhenLocked(false); setTurnScreenOn(false)
