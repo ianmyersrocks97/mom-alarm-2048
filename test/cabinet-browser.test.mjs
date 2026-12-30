@@ -12,7 +12,11 @@ const output = process.env.CABINET_EVIDENCE;
 const mime = {'.js':'text/javascript', '.html':'text/html', '.css':'text/css', '.glb':'model/gltf-binary', '.png':'image/png', '.svg':'image/svg+xml','.json':'application/json'};
 const sizes = [[320,480],[320,568],[360,640],[360,800],[390,844],[412,915],[320,1050],[568,320],[844,390],[620,1250]];
 
-async function open(t,{dpr=1,fail='',ring=null}={}) {
+const framesToCheck = [...sizes,[350,758],[390,763],[390,740],[390,741],[390,742],[412,820],
+  [474,262],[620,390],[620,1239],[620,1240],[370,568],[250,440],[260,450],[270,475],
+  [320,607],[320,608],[340,285]];
+
+async function open(t,{dpr=1,fail='',ring=null,ink=false}={}) {
   const browser = await chromium.launch({channel:process.env.PW_CHANNEL || undefined, headless:true,
     args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--enable-webgl']});
   t.after(() => browser.close());
@@ -28,7 +32,17 @@ async function open(t,{dpr=1,fail='',ring=null}={}) {
     if (!url.startsWith(base)) return route.abort();
     const name = url.slice(base.length).replace(/^stages\/(stage[1-4])\.webp$/, 'stage/$1.png');
     if (name.includes('..') || name.startsWith('/') || (fail === 'asset' && name.endsWith('.glb'))) return route.abort();
-    try { await route.fulfill({body:await readFile(resolve(root,name)),contentType:mime[extname(name)]}); }
+    try {
+      let body=await readFile(resolve(root,name));
+      if (name==='computer.js') {
+        const draw='renderer.render(scene, camera);';
+        const source=body.toString('utf8');
+        assert.ok(source.includes(draw) && source.includes('makeCords(scene);'));
+        body=source.replace('makeCords(scene);',ink?'':'makeCords(scene);')
+          .replace(draw,draw+'window.renderedFov=camera.fov;'+(ink?'('+measureInk+')(canvas);':''));
+      }
+      await route.fulfill({body,contentType:mime[extname(name)]});
+    }
     catch { await route.fulfill({status:404}); }
   });
   await page.addInitScript(({ring,fail}) => {
@@ -102,6 +116,37 @@ const press = async (p,selector) => {
   await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
   await p.mouse.down();
 };
+// The harness omits only the deliberately off-screen cables. Read the transparent
+// framebuffer immediately after the real draw, before WebGL discards the buffer.
+function measureInk(canvas) {
+  const gl=canvas.getContext('webgl2');
+  const {width:w,height:h}=canvas, box=canvas.getBoundingClientRect();
+  const pixels=new Uint8Array(w*h*4);
+  gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+  let l=w,r=w,b=h,t=h, expandGap=Infinity, count=0;
+  const unitX=box.width/w,unitY=box.height/h;
+  const btn=document.getElementById('expand').getBoundingClientRect();
+  for (let y=0;y<h;y++) for (let x=0;x<w;x++) if(pixels[(y*w+x)*4+3]) {
+    count++;
+    l=Math.min(l,x);r=Math.min(r,w-1-x);b=Math.min(b,y);t=Math.min(t,h-1-y);
+    expandGap=Math.min(expandGap,Math.max(btn.left-box.left-(x+1)*unitX,box.top+(h-1-y)*unitY-btn.bottom));
+  }
+  window.ink={width:box.width,height:box.height,pixels:[w,h],count,expandGap,edge:[l*unitX,t*unitY,r*unitX,b*unitY]};
+}
+for (const dpr of [1,1.1,1.25,1.5,2.75]) test('raster edge and Expand clearance at DPR '+dpr,async t=>{
+  const page=await open(t,{dpr,ink:true}), report=[];
+  for (const [w,h] of framesToCheck) {
+    await resize(page,w,h);
+    const row=await page.evaluate(()=>window.ink);
+    assert.equal(row.width,Math.min(w,620),JSON.stringify(row));
+    assert.equal(row.height,h,JSON.stringify(row));
+    assert.ok(row.count>1000 && Math.min(...row.edge)>=2,JSON.stringify(row));
+    assert.ok(row.expandGap>=1,JSON.stringify(row));
+    report.push({dpr,...row});
+  }
+  if(output) await writeFile(resolve(output,'alarm-ink-'+dpr+'.json'),JSON.stringify(report,null,2));
+});
+
 for (const dpr of [1,2.75]) test('cabinet, native insets and keyboard resize at DPR '+dpr,async t=>{
   const p=await open(t,{dpr});
   await p.evaluate(()=>{window.original=document.querySelector('#crt');});
@@ -128,6 +173,15 @@ for (const dpr of [1,2.75]) test('cabinet, native insets and keyboard resize at 
     assert.equal(row.width,Math.min(620,w));
     assert.ok(row.clock>=14 && row.clockOverflow<=1,JSON.stringify(row));
     await measureKeys(p);
+    if(w===320 && h===568) {
+      assert.ok(row.crt[1]>=190 && row.crt[1]<=204,JSON.stringify(row));
+      assert.ok(await p.evaluate(()=>{
+        const sub=document.querySelector('.ms-sub').getBoundingClientRect();
+        return !document.getElementById('app').classList.contains('short-crt') &&
+          sub.height>=23 && document.querySelector('[data-k=add]').getBoundingClientRect().bottom<=sub.top+1 &&
+          sub.bottom<=document.querySelector('.ms-rail').getBoundingClientRect().top+1;
+      }));
+    }
     await visibleTargets(p,'#keys button,.ms-rail button,.ms-top button,[data-k=add]');
     assert.equal(row.horizontal,0);
     await visibleTargets(p,bar);
@@ -281,9 +335,11 @@ test('WebGL is idle between layouts and recovers without replacing settings',asy
   await p.evaluate(()=>window.ext.loseContext());
   await p.waitForSelector('body.flat');
   await visibleTargets(p,bar);
+  await resize(p,320,568);
   await p.evaluate(()=>window.ext.restoreContext());
   await p.waitForSelector('body:not(.flat)');
   await frames(p);
+  await measureKeys(p);
   assert.ok(await p.evaluate(()=>window.draws>0 && window.before===document.getElementById('settings')));
 });
 for (const fail of ['asset','gl']) test('flat fallback for unavailable '+fail,async t=>{
@@ -306,7 +362,8 @@ async function measureKeys(p) {
   const result = await p.evaluate(glyphs=>{
     const glass=document.querySelector('#crt').getBoundingClientRect();
     const stage=document.querySelector('#stage').getBoundingClientRect();
-    const f=stage.height/(2*Math.tan(31*Math.PI/360));
+    const f=stage.height/(2*Math.tan(window.renderedFov*Math.PI/360));
+    if(window.renderedFov !== (stage.height>=1.9*stage.width?16:31)) throw Error('Camera FOV mismatch');
     const u=stage.x+stage.width/2,v=stage.y+stage.height/2;
     const z=.115+f*.384/glass.width;
     const x=-.192-(glass.x-u)*.384/glass.width;
@@ -315,10 +372,14 @@ async function measureKeys(p) {
       const scale=f/(z-pz-.000244140625);
       const ax=u+(px+.00028993189334869385-x)*scale,ay=v-(py-y)*scale;
       const hit=document.elementFromPoint(ax,ay);
-      return [key,{x:ax,y:ay,hit:hit?.closest('[data-key]')?.dataset.key}];
+      const target=hit?.closest('[data-key]'), r=target?.getBoundingClientRect();
+      return [key,{x:ax,y:ay,hit:target?.dataset.key,margin:r?Math.min(ax-r.left,r.right-ax,ay-r.top,r.bottom-ay):0}];
     }));
   },glyphs);
-  for (const [key,pt] of Object.entries(result)) assert.equal(pt.hit,key,JSON.stringify({key,pt}));
+  for (const [key,pt] of Object.entries(result)) {
+    assert.equal(pt.hit,key,JSON.stringify({key,pt}));
+    assert.ok(pt.margin>=3,JSON.stringify({key,pt}));
+  }
   return result;
 }
 test('the four actual printed arrows accept natural taps, preserve focus and open the same live CRT',async t=>{
@@ -332,7 +393,7 @@ test('the four actual printed arrows accept natural taps, preserve focus and ope
   await p.tap('#playback');
   await p.waitForSelector('[data-k="open:fake0"]');
   const report=[];
-  for (const [w,h,cut] of [[390,844],[320,480],[568,320],[844,390],[340,285],[320,1050],[390,844,'54px 20px 32px 20px']]) {
+  for (const [w,h,cut] of [...framesToCheck,[390,844,'54px 20px 32px 20px']]) {
     await resize(p,w,h);
     await p.locator('#app').evaluate((el,inset)=>{el.style.inset=inset},cut||'');
     await frames(p);
@@ -350,6 +411,12 @@ test('the four actual printed arrows accept natural taps, preserve focus and ope
     assert.equal(await section(),'tab:clock');
     const drift = await panel.evaluate(el=>el.scrollWidth-el.clientWidth);
     assert.equal(drift,0,w+'x'+h+' list width');
+    if(w===320 && h===568) {
+      await visibleTargets(p,bar+',.ms-panel .rem:first-of-type button,[data-k="open:fake0"]');
+      const sub=await p.locator('.ms-sub').boundingBox();
+      const first=await p.locator('[data-k="open:fake0"]').boundingBox();
+      assert.ok(sub.height>=23 && first.y+first.height<=sub.y+1,JSON.stringify({first,sub}));
+    }
     await shot(p,cut?'notch-list':w+'x'+h+'-list');
     await tap('down');
     assert.equal(await scroll(),64);

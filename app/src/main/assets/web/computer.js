@@ -79,7 +79,7 @@ function makeCords(scene){
 
 // ---- CRT mount: straight-on camera, plain rects (no matrix3d) ----
 // Model-space rects, measured from a straight-on render of console.glb (see tools notes in the lead's report).
-import {framePlan, profile, KEYS, FOV} from './cabinet-layout.js';
+import {framePlan, profile, KEYS} from './cabinet-layout.js';
 
 export async function mountComputer(stage, els) {
  const canvas = stage.querySelector('canvas'), app = stage.parentElement;
@@ -125,7 +125,7 @@ export async function mountComputer(stage, els) {
   renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.setClearColor(0, 0);
   scene.add(new THREE.HemisphereLight(0xe8f8ff, 0x241532, 2.1));
   const key = new THREE.DirectionalLight(0xffedcf, 2.5); key.position.set(-1.5, 2, 2.5); scene.add(key);
-  const camera = new THREE.PerspectiveCamera(FOV, 1, .05, 12);
+  const camera = new THREE.PerspectiveCamera();
   const place = (el,r) => {
    for (const prop of ['left','top','width','height']) el.style[prop] = r[prop].toFixed(2) + 'px';
   };
@@ -146,7 +146,10 @@ export async function mountComputer(stage, els) {
    const dpr = Math.min(devicePixelRatio || 1, 1.5);
    if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
    if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) renderer.setSize(width, height, false);
-   camera.aspect = width / height; camera.near = plan.near; camera.far = plan.far;
+   // Three rounds the viewport but floors the drawing buffer. Match those two
+   // exactly at fractional DPR so the top and right edges keep the full inset.
+   renderer.setViewport(0, 0, canvas.width / dpr, canvas.height / dpr);
+   camera.fov = plan.fov; camera.aspect = width / height; camera.near = plan.near; camera.far = plan.far;
    camera.position.set(plan.x, plan.y, plan.z); camera.lookAt(plan.x, plan.y, bounds.min.z);
    camera.updateProjectionMatrix(); camera.updateMatrixWorld();
    renderer.render(scene, camera);
