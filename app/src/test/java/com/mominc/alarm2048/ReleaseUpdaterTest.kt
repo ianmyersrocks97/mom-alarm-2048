@@ -3,6 +3,8 @@ package com.mominc.alarm2048
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.security.KeyPairGenerator
@@ -20,6 +22,25 @@ class ReleaseUpdaterTest {
     assertEquals(4L, ReleaseLogic.select(m, "com.mominc.alarm2048", 2, 35)!!.versionCode) // highest valid one; other package, minSdk 40, pwa and bad sha are skipped
     assertNull(ReleaseLogic.select(m, "com.mominc.alarm2048", 4, 35)) // installed 4 = current
     assertNull(ReleaseLogic.select("{bad".toByteArray(), "com.mominc.alarm2048", 1, 35))
+  }
+
+  @Test fun rejectsForeignPackageOlderReleasesAndMismatchedSignerSets() {
+    val pkg = "com.mominc.alarm2048"
+    val other = "b".repeat(64)
+    assertNotEquals(other, h64)
+    assertNull(ReleaseLogic.select(manifest(app(7), app(8), app(9, "different.app")), pkg, 8, 37))
+    val entry = ReleaseLogic.select(manifest(app(9)), pkg, 8, 37)!!
+    val valid = setOf(h64)
+    fun verify(name: String = pkg, code: Long = 9, archive: Set<String> = valid, installed: Set<String> = valid) =
+      ReleaseLogic.requireIdentity(entry, pkg, name, code, { archive }, { installed })
+    verify()
+    assertThrows(IllegalStateException::class.java) { verify(name = "different.app") }
+    assertThrows(IllegalStateException::class.java) { verify(code = 8) }
+    assertThrows(IllegalStateException::class.java) { verify(code = 10) }
+    assertThrows(IllegalStateException::class.java) { verify(archive = emptySet()) }
+    assertThrows(IllegalStateException::class.java) { verify(installed = setOf(other)) }
+    assertThrows(IllegalStateException::class.java) { verify(archive = setOf(other), installed = setOf(other)) }
+    assertThrows(IllegalStateException::class.java) { verify(archive = valid + other, installed = valid + other) }
   }
 
   @Test fun signatureIsCheckedOverTheRawBytes() {

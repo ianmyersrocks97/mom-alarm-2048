@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Outputs opens these by stable ID. ExtraOverlay and ExtraWidget resolve the stage at runtime. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@raw/adhd_air_horn,@raw/adhd_crash_alarm,@raw/adhd_industrial_buzzer,@raw/adhd_train_horn,@drawable/stage_face_1,@drawable/stage_face_2,@drawable/stage_face_3,@drawable/stage_face_4"/>

@@ -65,6 +65,18 @@ object ReleaseLogic {
       ?.let { Entry(it.getLong("versionCode"), it.optString("versionName"), it.getString("url"), it.getString("sha256").lowercase(), it.getString("signerSha256").lowercase(), it.getLong("size"), it.optString("notes")) }
   } catch (_: Exception) { null }
 
+  /** Compare the installed identity, the offered metadata and the downloaded archive. */
+  fun requireIdentity(
+    entry: Entry, packageName: String, archivePackage: String?, archiveVersion: Long,
+    archiveSigners: () -> Set<String>, installedSigners: () -> Set<String>
+  ) {
+    check(archivePackage == packageName) { "wrong package" }
+    check(archiveVersion == entry.versionCode) { "wrong version" }
+    val have = archiveSigners()
+    val mine = installedSigners()
+    check(have.isNotEmpty() && have == setOf(entry.signerSha256) && have == mine) { "signer mismatch" }
+  }
+
   fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
   fun sha256(b: ByteArray) = hex(MessageDigest.getInstance("SHA-256").digest(b))
 
@@ -216,11 +228,8 @@ class ReleaseUpdater(
   private fun checkArchive(apk: File, e: ReleaseLogic.Entry) {
     val pm = ctx.packageManager
     val arch = pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNING_CERTIFICATES) ?: throw IllegalStateException("not a valid APK")
-    if (arch.packageName != ctx.packageName) throw IllegalStateException("wrong package")
-    if (arch.longVersionCode != e.versionCode) throw IllegalStateException("wrong version")
-    val have = signers(arch)
-    val mine = signers(pm.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES))
-    if (have.isEmpty() || have != setOf(e.signerSha256) || have != mine) throw IllegalStateException("signer mismatch")
+    ReleaseLogic.requireIdentity(e, ctx.packageName, arch.packageName, arch.longVersionCode,
+      { signers(arch) }, { signers(pm.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES)) })
   }
 
   private fun startInstall(apk: File) {

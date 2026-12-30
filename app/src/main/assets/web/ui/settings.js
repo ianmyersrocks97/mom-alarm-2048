@@ -1,4 +1,4 @@
-// Wordless settings (`5): icons, digits, dates, times, %, math symbols and tile values only; names live in names.js (aria only).
+// Wordless settings (§5): icons, digits, dates, times, %, math symbols and tile values only; names live in names.js (aria only).
 // mountSettings(host, adapter, {face}) consumes ONLY the contract adapter. Base emotion comes only from adapter.snapshot().
 import {baseForStage} from './mom-face.js';
 // Stage minis: the same three-head ASCII MOM, cropped to the centre head (three heads at 84 px read as a blob).

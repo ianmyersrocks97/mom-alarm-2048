@@ -1,4 +1,4 @@
-﻿plugins { id("com.android.application") }
+plugins { id("com.android.application") }
 
 android {
   namespace = "com.mominc.alarm2048"
@@ -11,7 +11,14 @@ android {
     versionName = "0.8.0"
   }
   buildTypes {
-    release { isMinifyEnabled = false } // unsigned; release signing unresolved, see docs/BUILD.md
+    release {
+      // Candidate only. Verify bridge, aliases, notifications and updates on-device
+      // before changing the default. Release stays unsigned.
+      val shrink = providers.gradleProperty("verifyAlarmShrink").orNull == "true"
+      isMinifyEnabled = shrink
+      isShrinkResources = shrink
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
