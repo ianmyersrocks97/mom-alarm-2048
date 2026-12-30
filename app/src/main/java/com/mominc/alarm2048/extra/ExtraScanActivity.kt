@@ -18,14 +18,19 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Foreground camera scan (CameraX preview + ZXing core). Camera permission is asked here and nowhere else. Close always works. */
 class ExtraScanActivity : ComponentActivity() {
   private lateinit var status: TextView
   private lateinit var preview: PreviewView
   private val exec = Executors.newSingleThreadExecutor()
-  private val done = AtomicBoolean(false)
+  private val gate = ScanGate()
+  private val luma = LumaPlane()
+  private var foreground = false
+  private var provider: ProcessCameraProvider? = null
+  private var analysis: ImageAnalysis? = null
+  private var cameraPreview: Preview? = null
+  private val closeAfterSuccess = Runnable { if (!isFinishing && !isDestroyed) finish() }
   private val reader = MultiFormatReader().apply { setHints(mapOf(DecodeHintType.TRY_HARDER to true)) }
 
   private val ask = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
@@ -40,36 +45,72 @@ class ExtraScanActivity : ComponentActivity() {
     val (root, s) = ExtraProof.layout(this, if (enroll) "Scan the code to enroll" else "Scan the code to check in", preview)
     status = s; setContentView(root)
     if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) { status.text = "No camera on this phone"; return }
-    if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) start() else ask.launch(Manifest.permission.CAMERA)
+    if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) ask.launch(Manifest.permission.CAMERA)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    foreground = true
+    if (gate.accepted) finish() else start()
   }
 
   private fun start() {
+    if (!foreground || isFinishing || isDestroyed || !packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) return
+    val epoch = gate.open(checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) ?: return
     status.text = "Point the camera at the code"
     val f = ProcessCameraProvider.getInstance(this)
     f.addListener({
+      if (!gate.canRead(epoch) || isFinishing || isDestroyed) return@addListener
       try {
         val p = f.get()
         val pv = Preview.Builder().build().also { it.setSurfaceProvider(preview.surfaceProvider) }
         val an = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
+        provider = p
+        analysis = an
+        cameraPreview = pv
         an.setAnalyzer(exec) { img ->
-          try {
-            if (!done.get()) {
-              val y = img.planes[0]; val w = img.width; val h = img.height
-              val buf = y.buffer; val data = ByteArray(w * h)
-              for (r in 0 until h) { buf.position(r * y.rowStride); buf.get(data, r * w, w) }
-              val text = try { reader.decodeWithState(BinaryBitmap(HybridBinarizer(PlanarYUVLuminanceSource(data, w, h, 0, 0, w, h, false)))).text } catch (_: Exception) { null } finally { reader.reset() }
-              if (text != null && done.compareAndSet(false, true)) {
-                val (msg, fin) = ExtraProof.submit(this, "qr", Enroll.qr(text))
-                runOnUiThread { status.text = msg; if (fin) status.postDelayed({ finish() }, 800) else done.set(false) }
+          withScanFrame({ img.close() }) {
+            if (!gate.canRead(epoch)) return@withScanFrame
+            val plane = img.planes.firstOrNull() ?: return@withScanFrame
+            val crop = img.cropRect
+            if (!luma.copy(plane.buffer, plane.rowStride, plane.pixelStride, img.width, img.height,
+                crop.left, crop.top, crop.right, crop.bottom, img.imageInfo.rotationDegrees)) return@withScanFrame
+            val text = try {
+              val source = PlanarYUVLuminanceSource(luma.bytes, luma.width, luma.height, 0, 0, luma.width, luma.height, false)
+              reader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
+            } catch (_: Exception) { null } finally { reader.reset() }
+            if (text != null && gate.queue(epoch)) {
+              val proof = Enroll.qr(text)
+              runOnUiThread {
+                if (foreground && !isFinishing && !isDestroyed) gate.deliver(epoch) {
+                  val (msg, accepted) = ExtraProof.submit(this, "qr", proof)
+                  status.text = msg
+                  if (accepted) status.postDelayed(closeAfterSuccess, 800)
+                  accepted
+                }
               }
             }
-          } finally { img.close() }
+          }
         }
-        p.unbindAll()
         p.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, pv, an)
-      } catch (e: Throwable) { status.text = "Camera error: ${e.javaClass.simpleName}" }
+      } catch (e: Exception) {
+        detach()
+        status.text = "Camera error: ${e.javaClass.simpleName}"
+      }
     }, ContextCompat.getMainExecutor(this))
   }
 
-  override fun onDestroy() { exec.shutdown(); super.onDestroy() }
+  private fun detach() {
+    gate.close()
+    analysis?.clearAnalyzer()
+    val owned = listOfNotNull(analysis, cameraPreview)
+    if (owned.isNotEmpty()) provider?.unbind(*owned.toTypedArray())
+    analysis = null
+    cameraPreview = null
+    provider = null
+    status.removeCallbacks(closeAfterSuccess)
+  }
+
+  override fun onPause() { foreground = false; detach(); super.onPause() }
+  override fun onDestroy() { detach(); exec.shutdown(); super.onDestroy() }
 }

@@ -9,6 +9,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ExtrasLogicTest {
+  @Test fun onlyOnePermittedForegroundScanCanSucceed() {
+    val gate = ScanGate()
+    assertNull(gate.open(false))
+    val old = gate.open(true)!!
+    assertNull(gate.open(true))
+    assertTrue(gate.queue(old))
+    gate.close()
+    val resumed = gate.open(true)!!
+    assertFalse(gate.queue(old))
+    assertTrue(gate.queue(resumed))
+    gate.deliver(old) { error("late result after quick reopen") }
+    assertFalse(gate.queue(resumed))
+    val enrolled = Enroll.qr("fixture")
+    gate.deliver(resumed) { Enroll.same(enrolled, Enroll.qr("wrong")) }
+    assertTrue(gate.canRead(resumed))
+    assertTrue(gate.queue(resumed))
+    gate.deliver(resumed) { Enroll.same(enrolled, Enroll.qr("fixture")) }
+    gate.deliver(resumed) { error("duplicate") }
+    assertTrue(gate.accepted)
+    assertFalse(gate.queue(resumed))
+    gate.close()
+    assertNull(gate.open(true))
+  }
+
   private val la = ZoneId.of("America/Los_Angeles")
   private fun ms(h: Int, m: Int) = ZonedDateTime.of(2026, 11, 26, h, m, 0, 0, la).toInstant().toEpochMilli()
 
