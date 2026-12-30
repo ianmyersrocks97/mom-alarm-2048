@@ -79,7 +79,7 @@ function makeCords(scene){
 
 // ---- CRT mount: straight-on camera, plain rects (no matrix3d) ----
 // Model-space rects, measured from a straight-on render of console.glb (see tools notes in the lead's report).
-import {framePlan, FOV} from './cabinet-layout.js';
+import {framePlan, profile, KEYS, FOV} from './cabinet-layout.js';
 
 export async function mountComputer(stage, els) {
  const canvas = stage.querySelector('canvas'), app = stage.parentElement;
@@ -101,8 +101,25 @@ export async function mountComputer(stage, els) {
   model.position.copy(MODEL_CENTER); parsed.position.sub(MODEL_CENTER); model.add(parsed); scene.add(model);
   model.updateMatrixWorld(true);
   // Fit the actual transformed geometry once. Decorative cords have their own framing.
-  const bounds = new THREE.Box3().setFromObject(model, true);
-  if (bounds.isEmpty()) throw Error('empty cabinet');
+  const box = new THREE.Box3().setFromObject(model, true);
+  if (box.isEmpty()) throw Error('empty cabinet');
+  const v = new THREE.Vector3();
+  let face;
+  const bounds = profile(box, add => {
+   model.traverse(node => {
+    if (!node.isMesh) return;
+    face ??= node;
+    const count = node.geometry.attributes.position.count;
+    for (let i=0;i<count;i++) {
+     node.getVertexPosition(i,v).applyMatrix4(node.matrixWorld);
+     add(v.x,v.y,v.z);
+    }
+   });
+  });
+  const points = Object.fromEntries(Object.entries(KEYS).map(([id,p]) => {
+   v.set(p.x,p.y,p.z).applyMatrix4(face.matrixWorld);
+   return [id,{...p,x:v.x,y:v.y,z:v.z}];
+  }));
   makeCords(scene);
   renderer = new THREE.WebGLRenderer({canvas, alpha: true, antialias: true, powerPreference: 'low-power'});
   renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.setClearColor(0, 0);
@@ -116,13 +133,16 @@ export async function mountComputer(stage, els) {
    frame = 0;
    if (signal.aborted || lost || document.hidden) return;
    const room = app.getBoundingClientRect();
-   const full = framePlan(room.width, room.height, bounds);
-   const integrated = !!full?.integrated && !app.matches('.playing,.expanded,.ringing,.editing,.small') &&
-    parseFloat(getComputedStyle(document.documentElement).fontSize) <= 16;
-   app.classList.toggle('integrated', integrated);
-   const {width,height} = stage.getBoundingClientRect();
-   const plan = integrated ? full : framePlan(width, height, bounds);
-   if (!plan) return; // focus view, transient zero-sized surface or IME
+   const plan = framePlan(room.width,room.height,bounds,points);
+   const integrated = !!plan?.integrated && !app.matches('.playing,.expanded,.ringing,.editing,.small');
+   app.classList.toggle('integrated',integrated);
+   app.classList.toggle('no-fit',!plan?.integrated);
+   if (!integrated) return;
+   const {width,height} = room;
+   app.classList.toggle('compact-crt',plan.screen.width < 316 || plan.screen.height < 300);
+   app.classList.toggle('short-crt',plan.screen.height < 190);
+   app.classList.toggle('tiny-crt',plan.screen.height < 151 || plan.screen.width < 180);
+   app.classList.toggle('mini-crt',plan.screen.height < 96 || plan.screen.width < 115);
    const dpr = Math.min(devicePixelRatio || 1, 1.5);
    if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
    if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) renderer.setSize(width, height, false);
@@ -130,14 +150,14 @@ export async function mountComputer(stage, els) {
    camera.position.set(plan.x, plan.y, plan.z); camera.lookAt(plan.x, plan.y, bounds.min.z);
    camera.updateProjectionMatrix(); camera.updateMatrixWorld();
    renderer.render(scene, camera);
-   // Only integrated mode has projected controls. The compact time display is inert.
-   if (integrated) {
-    place(els.crt, plan.screen);
-    for (const [id, r] of Object.entries(plan.keys)) place(els[id], r);
-   } else {
-    place(els.readout, plan.screen);
-    els.readout.classList.toggle('compact', plan.screen.width < 46);
-    els.readout.style.fontSize = Math.max(14, Math.min(42, plan.screen.width / 3.45)) + 'px';
+   place(els.crt,plan.screen);
+   for (const [id,r] of Object.entries(plan.keys)) {
+    const el = els[id];
+    place(el,r);
+    el.style.setProperty('--gx',(r.cx-r.left)+'px');
+    el.style.setProperty('--gy',(r.cy-r.top)+'px');
+    el.style.setProperty('--gw',r.faceW+'px');
+    el.style.setProperty('--gh',r.faceH+'px');
    }
   }
   const queue = () => { if (!frame && !signal.aborted) frame = requestAnimationFrame(draw); };

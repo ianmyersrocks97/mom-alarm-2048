@@ -236,7 +236,7 @@ function relayout() {
   const w = app.clientWidth, h = app.clientHeight;
   const side = w >= 510 && h < w * .83;
   app.classList.toggle('side', side);
-  app.classList.toggle('small', (!side && h < 468) || (side && h < 254) || w < 265 ||
+  app.classList.toggle('small', h < 238 || w < 248 ||
     parseFloat(getComputedStyle(document.documentElement).fontSize) > 18);
   const size = Math.min($('crt').clientWidth - 16, $('crt').clientHeight - 50 - 6 - 46);
   app.style.setProperty('--bs', Math.max(0, size) + 'px');
@@ -244,12 +244,14 @@ function relayout() {
 }
 const resize = new ResizeObserver(relayout);
 resize.observe(app); resize.observe($('crt'));
+const readout = $('readout');
 const setClock = () => {
   if (document.hidden) return;
   const date = new Date();
   const [hh, mm] = [date.getHours(),date.getMinutes()].map(n => String(n).padStart(2, '0'));
-  $('readout').textContent = hh + ':' + mm;
-  $('readout').dateTime = hh + ':' + mm;
+  readout.textContent = hh + ':' + mm;
+  readout.dateTime = hh + ':' + mm;
+  readout.setAttribute('aria-label','Current time ' + readout.dateTime);
 };
 setClock();
 const clock = setInterval(setClock, 30000);
@@ -262,6 +264,15 @@ addEventListener('pagehide', event => {
 });
 // ---- console keys: up/down scroll the active scroller (tap 64 px, hold repeats after 350 ms); right keys step tabs. Never while the board shows. ----
 const keyEl = k => document.querySelector(`[data-key="${k}"]`);
+for (const b of document.querySelectorAll('button.ck')) {
+  const press = () => b.classList.add('pressed');
+  const release = () => b.classList.remove('pressed');
+  b.addEventListener('pointerdown', press);
+  b.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') press(); });
+  for (const event of ['pointerup','pointercancel','lostpointercapture','pointerleave','keyup','blur']) b.addEventListener(event,release);
+  window.addEventListener('blur',release);
+  document.addEventListener('visibilitychange',release);
+}
 for (const [k, dir] of [['up', -1], ['down', 1]]) {
   const b = keyEl(k);
   b.addEventListener('pointerdown', e => {
@@ -295,11 +306,11 @@ function boot() {
   }});   // game-only colour panel: rail/handle + drawer inside the glass
   $('play').addEventListener('click', e => { const k = e.target.closest?.('.gc-root [data-k]')?.dataset.k; if (k) settingsUi?.say(k); }, true);   // MOM's subtitle for each colour control
   mountComputer($('stage'), {
-    crt: $('crt'), readout: $('readout'), up: keyEl('up'), down: keyEl('down'), prev: keyEl('prev'), next: keyEl('next')
+    crt: $('crt'), up: keyEl('up'), down: keyEl('down'), prev: keyEl('prev'), next: keyEl('next')
   }).then(r => { comp = r; if (!r.ok) document.body.classList.add('flat'); syncKeys(); });
   import('./ui/settings.js').then(m => {
     settingsUi = m.mountSettings($('settings'), adapter, {
-      embedded: true, stopHost: $('keys'), onRinging, onGame: () => window.momPlay(null),
+      embedded: true, readout, stopHost: $('keys'), onRinging, onGame: () => window.momPlay(null),
       onState: () => { stopRepeat(); syncKeys(); }
     });
     settingsUi.setPlaying(!$('play').hidden);

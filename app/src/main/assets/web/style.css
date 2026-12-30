@@ -79,14 +79,14 @@ input[type=time]{min-height:40px;font:inherit;font-size:16px;background:#0e1820;
 #app{
  inset:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
  width:auto;max-width:620px;display:grid;grid-template-columns:minmax(0,1fr);
- grid-template-rows:minmax(0,1fr) auto minmax(0,clamp(268px,48%,456px));grid-template-areas:"stage" "keys" "screen";
+ grid-template-rows:auto minmax(0,1fr);grid-template-areas:"keys" "screen";
  container-type:size;isolation:isolate;
 }
-#stage{grid-area:stage;position:relative;min-height:0;min-width:0;overflow:hidden}
+#stage{display:none;position:absolute;inset:0;overflow:hidden}
 #stage canvas{position:absolute;inset:0}
-#readout{position:absolute;display:grid;place-content:center;color:#ffdf95;background:#20112f;
- font-variant-numeric:tabular-nums;font-weight:bold;text-shadow:0 0 .35em #ffd36e99;border-radius:.3em}
-#app.ringing #readout{color:#fff;background:#78152e}
+#app>#readout{display:none}
+#app .ms-top #readout{display:grid;place-content:center;min-height:44px;margin-left:5px;color:#ffdf95;
+ font:700 17px/1.1 Consolas,monospace;font-variant-numeric:tabular-nums;text-shadow:0 0 .35em #ffd36e99}
 #app:not(.integrated) #crt{grid-area:screen;position:relative;inset:auto!important;width:auto!important;height:auto!important;
  min-width:0;min-height:0;border-radius:14px;clip-path:none;outline:1px solid #b280d8}
 #keys{grid-area:keys;display:flex;gap:clamp(2px,1vw,6px);align-items:center;justify-content:center;
@@ -107,15 +107,19 @@ input[type=time]{min-height:40px;font:inherit;font-size:16px;background:#0e1820;
 #keys .ms-stop:before{display:none}
 #keys .ms-stop.holding .hold circle{stroke:#ffed95}
 #app.integrated{display:block}
-#app.integrated #stage{position:absolute;inset:0}
+#app.integrated #stage{display:block}
 #app.integrated #keys{display:contents}
-#app.integrated #expand,#app.integrated .ck span,#app.integrated #readout{display:none}
-#app.side{grid-template-areas:"stage screen" "keys screen";grid-template-columns:minmax(0,1fr) minmax(0,56%);grid-template-rows:minmax(0,1fr) auto}
-#app.side #keys{gap:2px;flex-wrap:wrap}
-#app.side #keys .ms-stop{order:-1}
-#app:is(.expanded,.small,.editing),.flat #app{display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"keys" "screen";grid-template-rows:auto minmax(0,1fr)}
-#app:is(.expanded,.small,.editing) #stage,.flat #stage,
-#app:is(.small,.editing) #expand,.flat #expand{display:none}
+#app.integrated #keys #expand{position:absolute;inset:8px 8px auto auto!important;z-index:3;
+ background:#251739e6;color:#ffe1a0;border-color:#a280bc;box-shadow:0 2px 8px #0a041c}
+#app.integrated .ck span{display:none}
+#app.integrated .ck{touch-action:none;-webkit-tap-highlight-color:transparent;background:none}
+#app.integrated .ck::before{content:"";position:absolute;pointer-events:none;
+ left:var(--gx);top:var(--gy);width:var(--gw);height:var(--gh);
+ transform:translate(-50%,-50%);border-radius:4px;transition:box-shadow 120ms,background 120ms}
+#app.integrated .ck:is(:active,.pressed)::before{box-shadow:0 0 10px #ffcf7199,inset 0 0 0 2px #ffe293;
+ background:#ffcc594d;transition:none}
+#app:is(.small,.editing,.ringing,.no-fit) #expand,.flat #expand{display:none}
+#app:not(.integrated) #stage,.flat #stage{display:none}
 #app.playing{display:block}
 #app.playing #keys,#app.playing #stage{display:none}
 #app.playing #crt{position:absolute!important;inset:0!important;width:auto!important;height:auto!important;border-radius:0}
@@ -171,7 +175,7 @@ input[type=time]{min-height:40px;font:inherit;font-size:16px;background:#0e1820;
  #app .ms-emb.ms-edit .ms-panel{scroll-padding-bottom:6px}
 }
 @container (max-height:286px) {
- #app:not(.playing) #crt{min-height:220px}
+ #app:not(.playing,.integrated) #crt{min-height:220px}
  #app:not(.playing) #keys{position:sticky;top:0;background:#180b29}
 }
 @container (max-width:350px) {
@@ -186,5 +190,68 @@ input[type=time]{min-height:40px;font:inherit;font-size:16px;background:#0e1820;
 @container (max-width:290px){#play [data-mode=drawer] .gc-handle{left:56px}}
 #app.small:not(.playing){overflow-y:auto;grid-template-rows:auto minmax(220px,1fr)}
 #app #readout{line-height:1.1;white-space:nowrap;letter-spacing:-.05em}
-#app #readout.compact{letter-spacing:-.09em}
+
 #app .ms-emb .ms-rail :is(.rl,.rl:active){padding:0}
+
+/* The compact CRT uses the same live panel, accessible controls and scroll state.
+   The four physical keys remain the primary way to scroll and step sections. */
+#app.integrated #crt{border-radius:6%;clip-path:inset(0 round 6%)}
+#app.integrated.compact-crt .ms-emb{--sub-min:24px;--rail-h:46px}
+#app.integrated.compact-crt .ms-top{left:3px;right:3px}
+#app.integrated.compact-crt .ms-top .chip:not(button){min-width:0}
+#app.integrated.compact-crt .ms-top .gm{flex:none;min-width:44px}
+#app.integrated.compact-crt .ms-emb:not(.ms-hero) .ms-face{display:none}
+#app.integrated.compact-crt .ms-emb:not(.ms-hero) .ms-panel{top:47px}
+#app.integrated.compact-crt .ms-emb:not(.ms-hero) .ms-top::after{
+ content:attr(data-section);position:absolute;left:54px;right:48px;top:4px;height:36px;display:grid;place-content:center;font-size:14px;line-height:16px;
+ text-align:center;overflow:hidden;white-space:normal;color:#ffc66e;pointer-events:none
+}
+#app.integrated.tiny-crt .ms-emb:not(.ms-hero) .ms-top::after,
+#app.integrated.compact-crt .ms-emb:not(.ms-hero) .ms-top:not(:has(#readout))::after{display:none}
+#app.integrated.compact-crt .ms-sub{min-height:24px;max-height:24px;line-height:18px;padding:2px 5px}
+#app.integrated.compact-crt .ms-panel{padding:2px 3px 4px;scroll-padding:2px;gap:4px}
+#app.integrated.compact-crt .ms-panel.more{-webkit-mask-image:none;mask-image:none}
+#app.integrated.compact-crt .ms-panel>.add{min-height:44px;padding:2px}
+#app.integrated.compact-crt .ms-panel>.add::after{content:"Add";font:700 15px/1 monospace}
+#app.integrated.compact-crt .ms-panel>.add .g{width:21px;height:21px}
+#app.integrated.compact-crt .ms-rail{padding-inline:3px}
+#app.integrated.compact-crt .ms-rail .rl[aria-disabled=true]{display:none}
+#app.integrated.compact-crt .ms-rail .rl .g{width:23px;height:23px}
+#app.integrated.compact-crt .ms-top .chip .g{flex:none}
+#app.integrated .ms-rail .rl{min-width:44px;min-height:44px}
+#app.integrated .ms-panel .rem{padding:3px;gap:4px}
+#app.integrated.compact-crt .ms-panel .rem-open{min-width:0}
+#app.integrated.compact-crt .ms-panel .rem-time{font-size:17px}
+#app.integrated.compact-crt .ms-panel .rem-title{font-size:14px}
+#app.integrated.compact-crt .ms-panel{top:max(46px,var(--pt));bottom:74px}
+#app.integrated.compact-crt:not(.tiny-crt) .ms-panel .ms-hero-sp{height:max(0px,calc(var(--hexp) - max(46px,var(--pt)) - 6px))}
+#app.integrated.short-crt .ms-top #readout{font-size:15px}
+#app.integrated.short-crt .ms-panel{top:47px;bottom:47px}
+#app.integrated.short-crt .ms-sub{position:absolute;clip-path:inset(50%);height:1px;min-height:0;pointer-events:none}
+#app.integrated.short-crt .ms-face{height:46px}
+#app.integrated.short-crt .ms-hero-sp{display:none}
+#app.integrated.tiny-crt :is(.ms-rail,.ms-face){display:none}
+#app.integrated.tiny-crt .ms-emb .ms-panel{top:47px;bottom:3px;left:2px;right:2px;padding:0}
+#app.integrated.tiny-crt .ms-top .chip:not(.gm){padding:1px;font-size:13px;gap:0}
+#app.integrated.tiny-crt .ms-top .chip:not(.gm) .g{display:none}
+#app.integrated.mini-crt .ms-top{display:none}
+#app.integrated.mini-crt .ms-emb .ms-panel{top:4px}
+#app.integrated.mini-crt .ms-panel>.add::after{display:none}
+/* Each compact row has two full-size independent targets. Keep the time and title
+   by removing duplicated status icons before the text would collide with its switch. */
+#app.integrated.compact-crt .ms-panel .rem{gap:2px;padding:1px 2px}
+#app.integrated.compact-crt .ms-panel .rem-open{
+ grid-template-areas:"time" "title";grid-template-columns:minmax(0,1fr);gap:0;
+ min-width:44px;min-height:44px;align-content:center;padding:0 2px
+}
+#app.integrated.compact-crt .ms-panel .rem :is(.rem-date,.rem-st,.sw-ic){display:none}
+#app.integrated.compact-crt .ms-panel .rem .sw{min-height:44px;padding:0 2px}
+#app.integrated.tiny-crt .ms-panel .rem .sw{min-width:44px;padding:0}
+#app.integrated.tiny-crt .ms-panel .rem .sw-tr{width:44px;height:26px}
+#app.integrated.tiny-crt .ms-panel .rem .sw-kn{width:18px;height:18px}
+#app.integrated.tiny-crt .ms-panel .rem .sw[aria-checked=true] .sw-kn{left:20px}
+#app.integrated.tiny-crt .ms-panel .rem-time{font-size:14px}
+#app.integrated.compact-crt .ms-panel .capg{grid-template-columns:repeat(auto-fit,minmax(44px,1fr));gap:3px;padding:2px}
+#app.integrated.compact-crt .ms-panel .capg button{min-width:44px;padding:2px}
+#app.integrated.compact-crt .ms-panel .card:is(.row,.hist){flex-wrap:wrap;padding:3px;gap:2px}
+#app.integrated.compact-crt .ms-panel .card.row .sw{padding:0 2px;gap:4px}

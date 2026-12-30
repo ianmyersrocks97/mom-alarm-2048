@@ -72,7 +72,8 @@ export function mountSettings(host, adapter, opts = {}) {
     const st = root.style, cs = getComputedStyle(root), railH = parseFloat(cs.getPropertyValue('--rail-h')) || 46;
     const subMin = parseFloat(cs.getPropertyValue('--sub-min')) || 42, sub = root.querySelector('.ms-sub'), dock = Math.max(subMin, sub ? sub.offsetHeight : 0);
     const card = panel.querySelector('.card'), cardH = card ? card.offsetHeight : 66;
-    const bh = Math.min(144, Math.max(96, H - railH - subMin - 6 - 4 - cardH));
+    const compact = root.closest('.integrated.compact-crt');
+    const bh = Math.min(144, Math.max(compact ? 48 : 96, H - railH - subMin - 10 - cardH));
     const w = Math.min(Wr - 8, bh / bustGeometry(1).h), g = bustGeometry(w), win = g.faceBot - g.faceTop, d = g.h - win;
     hD = Math.max(0, d - 4);   // scroll extent of the collapse = the spacer (the panel's 6 px gap keeps the first card just under the shrinking bust)
     st.setProperty('--hero-top', '0px'); st.setProperty('--fw2', w.toFixed(1) + 'px'); st.setProperty('--hexp', g.h.toFixed(1) + 'px');
@@ -164,6 +165,9 @@ export function mountSettings(host, adapter, opts = {}) {
     } else if (s.nextDue) {
       kids.push(h('span', {class: 'chip', role: 'img', 'aria-label': `${N.next} ${fmtTime(s.nextDue)} ${longDate(new Date(s.nextDue).toISOString().slice(0, 10))}`},
         h('span', {html: icon('bell')}), h('span', {class: 'num', text: fmtTime(s.nextDue)}), h('span', {class: 'num dim', text: fmtDate(s.nextDue)})));
+    } else if (opts.readout) {
+      opts.readout.setAttribute('aria-description',N.off);
+      kids.push(opts.readout);
     } else kids.push(h('span', {class: 'chip', role: 'img', 'aria-label': N.off, html: icon('bellOff')}));
     if (emb && kids.length > 1) kids.splice(0, kids.length, h('div', {class: 'tl'}, ...kids));   // ringing: stage chip over the lock timer, a narrow column left of the bust
     kids.push(h('span', {class: 'sp'}));
@@ -200,6 +204,7 @@ export function mountSettings(host, adapter, opts = {}) {
     try { mini?.destroy(); } catch (e) {} mini = null; try { chal?.destroy(); } catch (e) {} chal = null;
     const st = panel.scrollTop, fk = document.activeElement?.dataset?.k;
     panel.setAttribute('aria-label', N[RAIL.find(r => r[0] === S.tab)[1]]);
+    if (emb) top.dataset.section = panel.getAttribute('aria-label');
     const nh = S.tab === 'clock' && !S.draft && !S.preview, st2 = nh === hero ? st : 0;
     hero = nh; root.classList.toggle('ms-hero', hero); root.classList.toggle('ms-edit', !!S.draft); root.classList.toggle('ms-ed-clock', !!S.draft && S.tab === 'clock' && !S.preview); if (!S.draft) root.classList.remove('ms-sub-open');
     panel.replaceChildren(...(hero ? [h('div', {class: 'ms-hero-sp', 'aria-hidden': 'true'})] : []), ...build().flat(9).filter(Boolean));

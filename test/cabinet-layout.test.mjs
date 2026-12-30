@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {framePlan} from '../app/src/main/assets/web/cabinet-layout.js';
+import {readFile,writeFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import {framePlan,profile,KEYS} from '../app/src/main/assets/web/cabinet-layout.js';
 
 const data = await readFile(new URL('../app/src/main/assets/web/model/console.glb', import.meta.url));
 const end = 20 + data.readUInt32LE(12);
@@ -24,29 +25,46 @@ for (let i=0;i<position.count;i++) {
     max[axis] = Math.max(value, max[axis]);
   }
 }
-const bounds = {min,max};
-test('the transformed GLB including its sides, base, and top clears every stage edge',()=>{
+const bounds = profile({min,max},add => {
+  for (let i=0; i<vertices.length; i+=3) add(vertices[i],vertices[i+1],vertices[i+2]);
+});
+const anchors = Object.fromEntries(Object.entries(KEYS).map(([id,k]) =>
+  [id,{...k,x:k.x+node.translation[0],y:k.y+node.translation[1],z:k.z+node.translation[2]}]));
+test('the transformed GLB including its sides, base, and top clears every stage edge',async()=>{
+  const rows=[];
   const sizes = [[320,160],[320,248],[360,280],[360,364],[390,387],[412,424],[320,542],
-    [249.906,268],[249.906,222],[272.797,338],[620,1250],[320,568],[390,844],[620,320]];
+    [249.906,268],[249.906,222],[272.797,338],[620,1250],[320,568],[390,844],[620,320],
+    [320,480],[360,640],[360,800],[412,915],[320,1050],[568,320],[620,390],[370,568],[340,285],
+    [350,758],[360,255],[303,466]];
   for (const [width,height] of sizes) {
-    const plan = framePlan(width,height,bounds);
+    const plan = framePlan(width,height,bounds,anchors);
     assert.ok(plan.near>0 && plan.z-max.z>plan.near && plan.far>plan.z-min.z);
-    let gap=Infinity;
+    let gap=Infinity,xMin=width,xMax=0,yMin=height,yMax=0;
     for (let i=0;i<vertices.length;i+=3) {
       const [x,y] = plan.project(vertices[i],vertices[i+1],vertices[i+2]);
       gap = Math.min(gap,x,width-x,y,height-y);
+      xMin=Math.min(xMin,x);xMax=Math.max(xMax,x);
+      yMin=Math.min(yMin,y);yMax=Math.max(yMax,y);
     }
     assert.ok(gap>=12,JSON.stringify({width,height,gap}));
-    if (width <= 390 || height <= 320) assert.equal(plan.integrated,false);
+    if (width >= 260 && height >= 255) assert.equal(plan.integrated,true,JSON.stringify({width,height}));
+    if (width<=412 && height>=width*1.5) assert.ok((xMax-xMin)/width>=.8,JSON.stringify({width,height,xMin,xMax}));
+    rows.push({width,height,vertices:position.count,clipped:0,caseWidth:xMax-xMin,caseHeight:yMax-yMin,
+      edge:[xMin,yMin,width-xMax,height-yMax],glass:plan.screen,integrated:plan.integrated,keys:plan.keys});
   }
+  if (process.env.CABINET_EVIDENCE) await writeFile(resolve(process.env.CABINET_EVIDENCE,'alarm-vertices.json'),JSON.stringify(rows,null,2));
 });
 test('console keys are disjoint and usable before integrated mode is allowed',()=>{
   let yes = 0, no = 0;
   for (let w=260;w<=620;w+=10) for (let h=160;h<=1600;h+=10) {
-    const plan = framePlan(w,h,bounds);
+    const plan = framePlan(w,h,bounds,anchors);
     if (!plan.integrated) { no++; continue; }
     yes++;
     const boxes = [plan.screen,...Object.values(plan.keys)];
+    for (const [id,anchor] of Object.entries(anchors)) {
+      const r=plan.keys[id], [x,y]=plan.project(anchor.x,anchor.y,anchor.z);
+      assert.ok(x>r.left+2 && y>r.top+2 && x<r.left+r.width-2 && y<r.top+r.height-2,id);
+    }
     for (const [i,a] of boxes.entries()) {
       assert.ok(a.width>=44 && a.height>=44 && a.left>=0 && a.top>=0 && a.left+a.width<=w && a.top+a.height<=h);
       for (const b of boxes.slice(i+1)) assert.ok(a.left+a.width<=b.left || b.left+b.width<=a.left ||

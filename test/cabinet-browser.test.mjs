@@ -63,7 +63,7 @@ async function open(t,{dpr=1,fail='',ring=null}={}) {
   },{ring,fail});
   await page.goto(base+'index.html');
   await page.waitForSelector('#settings .ms',{state:'attached'});
-  if (fail || !ring) await page.waitForFunction(() => document.body.classList.contains('flat') || document.querySelector('#readout').style.width);
+  if (fail || !ring) await page.waitForFunction(() => document.body.classList.contains('flat') || document.querySelector('#app').classList.contains('integrated'));
   return page;
 }
 const frames = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done())))));
@@ -123,8 +123,12 @@ for (const dpr of [1,2.75]) test('cabinet, native insets and keyboard resize at 
     });
     assert.ok(!row.flat && row.same && row.width>0 && row.height>0 && row.width<=620);
     assert.deepEqual(row.canvas,[Math.floor(row.width*Math.min(1.5,dpr)),Math.floor(row.height*Math.min(1.5,dpr))]);
-    assert.equal(row.integrated,w===620);
-    if (!row.integrated) assert.ok(row.clock>=14 && row.clockOverflow<=1,JSON.stringify(row));
+    assert.equal(row.integrated,true,JSON.stringify(row));
+    assert.equal(row.height,h);
+    assert.equal(row.width,Math.min(620,w));
+    assert.ok(row.clock>=14 && row.clockOverflow<=1,JSON.stringify(row));
+    await measureKeys(p);
+    await visibleTargets(p,'#keys button,.ms-rail button,.ms-top button,[data-k=add]');
     assert.equal(row.horizontal,0);
     await visibleTargets(p,bar);
     report.push({w,h,...row});
@@ -138,6 +142,8 @@ for (const dpr of [1,2.75]) test('cabinet, native insets and keyboard resize at 
   await frames(p);
   assert.deepEqual(await p.locator('#app').boundingBox(),{x:10,y:242,width:370,height:568});
   await visibleTargets(p,bar);
+  if (dpr===1) await shot(p,'notch');
+  await measureKeys(p);
   await p.click('#expand');
   await p.waitForSelector('#app.expanded');
   assert.ok(await p.evaluate(()=>window.original===document.getElementById('crt') && window.momBack()));
@@ -165,8 +171,10 @@ for (const dpr of [1,2.75]) test('cabinet, native insets and keyboard resize at 
   assert.equal(await p.inputValue('[data-k=title]'),'Another check');
   await p.click('[data-key=next]');
   await p.click('.snd-b');
+  await shot(p,'draft-ready');
   await p.click('[data-k=save]');
   await p.waitForSelector('[data-k="open:fixture"]');
+  await shot(p,'saved');
   assert.equal((await typeCalls(p,'save')).length,1);
   await p.locator('[data-key=prev]').press('Enter');
 });
@@ -286,4 +294,87 @@ for (const fail of ['asset','gl']) test('flat fallback for unavailable '+fail,as
   await p.waitForSelector('#board');
   await p.tap('#playback');
   await p.waitForSelector('[data-k=add]');
+});
+
+const glyphs = {
+  up:[-.042094,.281882,.138014],down:[-.040300,.235333,.186508],
+  prev:[.126,.275,.132104],next:[.126,.225,.186982]
+};
+// Independent of the button DOM and framePlan. Infer the lens from the measured
+// glass plane and project the actual GLB gold marks through that same camera.
+async function measureKeys(p) {
+  const result = await p.evaluate(glyphs=>{
+    const glass=document.querySelector('#crt').getBoundingClientRect();
+    const stage=document.querySelector('#stage').getBoundingClientRect();
+    const f=stage.height/(2*Math.tan(31*Math.PI/360));
+    const u=stage.x+stage.width/2,v=stage.y+stage.height/2;
+    const z=.115+f*.384/glass.width;
+    const x=-.192-(glass.x-u)*.384/glass.width;
+    const y=.698+(glass.y-v)*.384/glass.width;
+    return Object.fromEntries(Object.entries(glyphs).map(([key,[px,py,pz]])=>{
+      const scale=f/(z-pz-.000244140625);
+      const ax=u+(px+.00028993189334869385-x)*scale,ay=v-(py-y)*scale;
+      const hit=document.elementFromPoint(ax,ay);
+      return [key,{x:ax,y:ay,hit:hit?.closest('[data-key]')?.dataset.key}];
+    }));
+  },glyphs);
+  for (const [key,pt] of Object.entries(result)) assert.equal(pt.hit,key,JSON.stringify({key,pt}));
+  return result;
+}
+test('the four actual printed arrows accept natural taps, preserve focus and open the same live CRT',async t=>{
+  const p=await open(t);
+  await p.evaluate(()=>{
+    window.original = document.getElementById('crt');
+    for (let i=0;i<12;i++) window.synthetic.rows.push({id:'fake'+i,title:'Fixture '+i,time:'06:30',enabled:false});
+    window.momPlay(null);
+  });
+  await p.waitForSelector('#board');
+  await p.tap('#playback');
+  await p.waitForSelector('[data-k="open:fake0"]');
+  const report=[];
+  for (const [w,h,cut] of [[390,844],[320,480],[568,320],[844,390],[340,285],[320,1050],[390,844,'54px 20px 32px 20px']]) {
+    await resize(p,w,h);
+    await p.locator('#app').evaluate((el,inset)=>{el.style.inset=inset},cut||'');
+    await frames(p);
+    assert.ok(await p.isVisible('#stage'));
+    const points=await measureKeys(p);
+    const tap=async id=>{
+      const pt=points[id];
+      await p.touchscreen.tap(Math.round(pt.x),Math.round(pt.y));
+      await frames(p);
+    };
+    const panel=p.locator('.ms-panel');
+    const scroll=()=>panel.evaluate(el=>el.scrollTop);
+    const section=()=>p.locator('.ms-rail [aria-selected="true"]').getAttribute('data-k');
+    await panel.evaluate(el=>el.scrollTop=0);
+    assert.equal(await section(),'tab:clock');
+    const drift = await panel.evaluate(el=>el.scrollWidth-el.clientWidth);
+    assert.equal(drift,0,w+'x'+h+' list width');
+    await shot(p,cut?'notch-list':w+'x'+h+'-list');
+    await tap('down');
+    assert.equal(await scroll(),64);
+    await tap('up');
+    assert.equal(await scroll(),0);
+    await tap('next');
+    assert.equal(await section(),'tab:devices');
+    assert.equal(await panel.evaluate(el=>el.scrollWidth-el.clientWidth),0,w+'x'+h+' device panel');
+    if(w===568 || w===390) await shot(p,w+'x'+h+'-devices');
+    await tap('prev');
+    assert.equal(await section(),'tab:clock');
+    assert.ok(await p.evaluate(()=>window.original === document.getElementById('crt')));
+    report.push({w,h,cut,points,scroll:[0,64,0],tabs:['clock','devices','clock']});
+  }
+  if(output) await writeFile(resolve(output,'alarm-physical-taps.json'),JSON.stringify(report,null,2));
+  const down=(await measureKeys(p)).down;
+  await p.mouse.move(down.x,down.y);
+  await p.mouse.down();
+  await p.waitForSelector('[data-key=down].pressed');
+  await shot(p,'pressed');
+  await p.mouse.up();
+  assert.equal(await p.locator('.ck.pressed').count(),0);
+  await p.tap('#expand');
+  await p.waitForSelector('#app.expanded');
+  await p.tap('#expand');
+  await p.waitForSelector('#app.integrated');
+  assert.ok(await p.evaluate(()=>window.original === document.getElementById('crt')));
 });
